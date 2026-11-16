@@ -44,6 +44,51 @@ def project(points, rotation, translation, intrinsic):
 
 
 class CourtCameraTests(unittest.TestCase):
+    def test_court_refines_wrong_gvhmr_focal_and_recovers_elevated_hips(self):
+        r, t, actual_k = camera_fixture()
+        # Include unequal pixel scaling and a noncentral known principal point.
+        actual_k[1, 1] = 640.
+        actual_k[:2, 2] = [310., 190.]
+        pixels = project(ground.court_points_meters(), r, t, actual_k)
+        forward, _ = cv2.findHomography(ground.TP_COURT_POINTS, pixels)
+        hips = np.array([[2., -12., 1.], [-1., -10., 1.8]])
+        for guessed_scale in (.55, 1.7):
+            prior = actual_k.copy()
+            prior[[0, 1], [0, 1]] *= guessed_scale
+            original_prior = prior.copy()
+            rr, tt, kk, error, diagnostic = ground.calibrate_court_camera(
+                np.linalg.inv(forward), prior, pixels)
+            self.assertLess(error, 1e-4)
+            self.assertTrue(diagnostic['focal_observable'])
+            self.assertAlmostEqual(diagnostic['focal_scale'], 1/guessed_scale, places=5)
+            np.testing.assert_allclose(kk, actual_k, atol=.001)
+            np.testing.assert_allclose(rr, r, atol=2e-6)
+            np.testing.assert_allclose(tt, t, atol=2e-5)
+            np.testing.assert_array_equal(prior, original_prior)
+            recovered = ground.intersect_rays_at_height(
+                project(hips, r, t, actual_k), np.tile(kk, (2, 1, 1)),
+                np.tile(rr, (2, 1, 1)), np.tile(tt, (2, 1)), hips[:, 2])
+            np.testing.assert_allclose(recovered, hips, atol=2e-5)
+
+    def test_frontoparallel_court_reports_unobservable_focal_and_retains_prior(self):
+        r = np.diag([1., -1., -1.])
+        t = np.array([0., 0., 30.])
+        _, _, k = camera_fixture()
+        pixels = project(ground.court_points_meters(), r, t, k)
+        forward, _ = cv2.findHomography(ground.TP_COURT_POINTS, pixels)
+        rr, tt, kk, error, diagnostic = ground.calibrate_court_camera(np.linalg.inv(forward), k, pixels)
+        self.assertFalse(diagnostic['focal_observable'])
+        np.testing.assert_array_equal(kk, k)
+        self.assertLess(error, 1e-4)
+        self.assertGreater((-rr.T @ tt)[2], 0)
+
+    def test_focal_refinement_still_rejects_mismatched_court_coordinates(self):
+        r, t, k = camera_fixture()
+        pixels = project(ground.court_points_meters(), r, t, k)
+        forward, _ = cv2.findHomography(ground.TP_COURT_POINTS, pixels)
+        with self.assertRaisesRegex(ValueError, 'keypoints/homography disagree'):
+            ground.calibrate_court_camera(np.linalg.inv(forward), k, pixels+[3., 0.])
+
     def test_camera_pose_and_elevated_hip_reconstruction(self):
         r, t, k = camera_fixture()
         court = ground.court_points_meters()
@@ -143,6 +188,20 @@ class InputAlignmentTests(unittest.TestCase):
         np.testing.assert_allclose(context['hip_pixels'], np.tile([300., 225.], (4, 1)))
         np.testing.assert_allclose(context['intrinsic'][0], camera_fixture()[2])
 
+    def test_xy_loader_uses_court_focal_for_rays_and_persists_original_prior(self):
+        path = self.directory / 'hmr4d_results.pt'
+        results = torch.load(path)
+        results['K_fullimg'][:, :2, :2] *= .55
+        torch.save(results, path)
+        _, context, metadata = ground.load_correction_inputs(self.directory, self.csv)
+        expected = camera_fixture()[2]
+        np.testing.assert_allclose(context['intrinsic'], np.tile(expected, (4, 1, 1)), atol=.001)
+        prior = expected.copy()
+        prior[:2, :2] *= .55
+        np.testing.assert_allclose(metadata['camera']['gvhmr_intrinsics_640x360'], np.tile(prior, (4, 1, 1)))
+        np.testing.assert_allclose(metadata['camera']['focal_scale_from_gvhmr'], 1/.55, atol=1e-5)
+        np.testing.assert_array_equal(torch.load(path)['K_fullimg'], results['K_fullimg'])
+
     def test_metadata_roundtrip_keeps_arrays_out_of_yaml_and_repeated_saves(self):
         import yaml
 
@@ -178,7 +237,12 @@ class InputAlignmentTests(unittest.TestCase):
             np.testing.assert_array_equal(restored['sequences'][self.name][key], expected)
             self.assertEqual(restored['sequences'][self.name][key].dtype, expected.dtype)
             self.assertIs(alignment[key], expected)
-        self.assertEqual(len(restored['camera']), 6)
+        self.assertEqual(len(restored['camera']), 10)
+        np.testing.assert_allclose(restored['camera']['intrinsics_640x360'],
+                                   provenance['camera']['intrinsics_640x360'])
+        np.testing.assert_allclose(restored['camera']['gvhmr_intrinsics_640x360'],
+                                   provenance['camera']['gvhmr_intrinsics_640x360'])
+        self.assertNotIn('focal_observable', summary['camera'])
         for key, values in restored['camera'].items():
             self.assertNotIn(key, summary['camera'])
             np.testing.assert_array_equal(values, provenance['camera'][key])
@@ -207,15 +271,18 @@ class InputAlignmentTests(unittest.TestCase):
             ground.load_correction_inputs(self.directory, self.csv)
         with self.assertRaisesRegex(ValueError, 'same exported motion'):
             ground.load_correction_inputs(self.directory, self.csv, disable_xy=True)
+        with self.assertRaisesRegex(ValueError, 'same exported motion'):
+            ground.load_correction_inputs(self.directory, self.csv, disable_xy=True, disable_ik=True)
 
-    def test_ik_requires_predictions_unless_disabled(self):
+    def test_grounding_requires_predictions_even_when_ik_disabled(self):
         path = self.directory / 'hmr4d_results.pt'
         results = torch.load(path)
         del results['net_outputs']
         torch.save(results, path)
         with self.assertRaisesRegex(ValueError, 'static_conf_logits'):
             ground.load_correction_inputs(self.directory, self.csv)
-        ground.load_correction_inputs(self.directory, self.csv, disable_ik=True)
+        with self.assertRaisesRegex(ValueError, 'static_conf_logits'):
+            ground.load_correction_inputs(self.directory, self.csv, disable_ik=True)
 
     def test_cli_ik_default_and_disable_flag(self):
         parser = ground.build_arg_parser()
@@ -257,11 +324,22 @@ class GroundCorrectionTests(unittest.TestCase):
                 return torch.einsum('nij,vj->nvi', rotations, (points - offset).to(th_trans)) + offset + th_trans[:, None, :]
             return transform(template), transform(joints)
 
+        skinning = torch.zeros(6890, 24)
+        skinning[:2, 7] = 1.
+        skinning[2:4, 8] = 1.
+        # These tests isolate translation/heading; the standalone IK tests use a
+        # real leg hierarchy. Keep its diagnostic-only FK geometrically valid.
+        parents = torch.tensor([-1]+[0]*23)
         robot = SimpleNamespace(
-            smpl_parser_n=SimpleNamespace(get_joints_verts=mesh),
+            smpl_parser_n=SimpleNamespace(get_joints_verts=mesh, lbs_weights=skinning, parents=parents),
             load_from_skeleton=Mock(), write_xml=Mock(), model_xml_path='unused.xml',
         )
-        with patch.object(SkeletonTree, 'from_mjcf', return_value=tree):
+        context = kwargs.setdefault('xy_context', {'enabled': False})
+        context['stationary_probability'] = np.full((30, 4), .99)
+        def disabled_ik(pose, *args, **kwargs):
+            return pose.copy(), {'summary': {'enabled': False}}
+        with patch.object(SkeletonTree, 'from_mjcf', return_value=tree), \
+                patch('uhc.utils.contact_ik.correct_contact_poses', side_effect=disabled_ik):
             result = ground.correct_smpl_sequence(entry, robot, plot_results=False, disable_ik=True, **kwargs)
         np.testing.assert_array_equal(entry['trans_orig'], translations)
         return result, offset
@@ -275,7 +353,7 @@ class GroundCorrectionTests(unittest.TestCase):
             sequence['corrected_trans'] + offset,
             sequence['corrected_root_trans'], atol=2e-7,
         )
-        np.testing.assert_allclose(sequence['corrected_verts'][..., 2].min(dim=1)[0], 0, atol=2e-7)
+        np.testing.assert_allclose(sequence['corrected_verts'][..., 2].min(dim=1)[0], .002, atol=2e-7)
 
     def test_horizontal_correction_rotates_body_and_preserves_z(self):
         baseline, _ = self.make_sequence()
@@ -310,6 +388,14 @@ class GroundCorrectionTests(unittest.TestCase):
         self.assertEqual(len(motion['pose_aa']), 30)
         self.assertAlmostEqual(motion['min_verts_h'], 0, places=6)
 
+    def test_export_ground_reference_does_not_use_airborne_mean(self):
+        sequence, _ = self.make_sequence()
+        sequence['corrected_verts'][10:20, :, 2] += .4
+        self.assertGreater(float(sequence['corrected_verts'][:, :, 2].min(dim=1)[0].mean()), .1)
+        motion, _ = ground.build_motion_output(sequence, 'jump', 0, 0)
+        self.assertEqual(motion['min_verts_h'], 0.)
+        self.assertEqual(motion['ground_reference_z'], 0.)
+
     def test_imports_ignore_cli_arguments_and_do_not_load_simulation(self):
         code = '''
 import sys
@@ -335,6 +421,8 @@ assert 'torch' not in sys.modules
             ground.correct_ground_height(
                 sequence['verts'].numpy(), sequence['root_trans'],
                 sequence_name='folder/example', out_dir=directory, show_plots=False,
+                stationary_probability=np.full((30, 4), .99),
+                foot_indices=sequence['foot_indices'], foot_joints=np.zeros((30, 4, 3)),
             )
             self.assertTrue((Path(directory) / 'ground_correction_folder_example.png').is_file())
 

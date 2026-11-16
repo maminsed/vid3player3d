@@ -31,7 +31,8 @@ def build_arg_parser():
 
 
 def plot_trajectory_and_ground_contacts(verts, root_trans, corrected_root_trans, fps=30.0,
-                                        sequence_name='', corrected_verts=None, court_enabled=False):
+                                        sequence_name='', corrected_verts=None, court_enabled=False,
+                                        foot_indices=None):
     """Compare roots in the same court frame and surface minimum foot heights.
 
     With court correction enabled, original arrays have the fixed first-frame
@@ -41,8 +42,10 @@ def plot_trajectory_and_ground_contacts(verts, root_trans, corrected_root_trans,
         if court_enabled:
             raise ValueError('Court-aligned plotting requires the reconstructed corrected mesh')
         corrected_verts = verts + (corrected_root_trans - root_trans)[:, None, :]
-    original_feet = get_foot_vertices(verts)
-    corrected_feet = get_foot_vertices(corrected_verts)
+    if foot_indices is None:
+        raise ValueError('Foot plots require the reconstructed model foot regions')
+    original_feet = get_foot_vertices(verts, foot_indices)
+    corrected_feet = get_foot_vertices(corrected_verts, foot_indices)
     time = np.arange(len(root_trans)) / fps
     fig = plt.figure(figsize=(17, 15))
     grid = fig.add_gridspec(3, 2)
@@ -97,7 +100,8 @@ def main(argv=None):
             fig = plot_trajectory_and_ground_contacts(
                 sequence['comparison_verts'].numpy(), sequence['comparison_root_trans'],
                 sequence['corrected_root_trans'], sequence['fps'], str(name),
-                corrected_verts=sequence['corrected_verts'].numpy(), court_enabled=context['enabled'])
+                corrected_verts=sequence['corrected_verts'].numpy(), court_enabled=context['enabled'],
+                foot_indices=sequence['foot_indices'])
             path = args.out_dir / f"trajectory_and_ground_contacts_{str(name).replace('/', '_')}.png"
             fig.savefig(path, dpi=180, bbox_inches='tight')
             print(f'Saved plot: {path}')

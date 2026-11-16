@@ -62,6 +62,19 @@ class ContactIKTests(unittest.TestCase):
         np.testing.assert_allclose(d['anchor_residual_m'][3:-3], 0, atol=1e-7)
         self.assertGreater(np.linalg.norm(np.diff(d['feet_after_m'][3:-3, 0, 0], axis=0)), .001)
 
+    def test_ground_anchor_preserves_joint_to_sole_offset_and_support_mask(self):
+        self.height[:] = .04
+        self.root[:, 0] = 0.
+        mask = np.ones((self.n, 2), dtype=bool)
+        mask[:, 1] = False
+        _, baseline = self.solve(enabled=False)
+        _, grounded = self.solve(ground_clearance=.002, support_mask=mask)
+        np.testing.assert_allclose(grounded['anchor_m'][0, 0, 2],
+                                   baseline['anchor_m'][0, 0, 2]-.038)
+        self.assertFalse(grounded['contact_mode'][:, 1].any())
+        np.testing.assert_array_equal(grounded['stationary_probability'], self.prob)
+        self.assertGreater(grounded['anchor_m'][0, 0, 2], .002)
+
     def test_disabled_and_no_contact_are_exact_noops(self):
         pose, d = self.solve(enabled=False)
         np.testing.assert_array_equal(pose, self.pose)

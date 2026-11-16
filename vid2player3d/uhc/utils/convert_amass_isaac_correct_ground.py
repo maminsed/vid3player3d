@@ -17,8 +17,13 @@ import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.signal import find_peaks
-from sklearn.linear_model import LinearRegression, RANSACRegressor
+
+if __package__:
+    from .ground_drift import (detect_support, fit_vertical_drift, foot_vertex_indices,
+                               get_foot_vertices)
+else:
+    from ground_drift import (detect_support, fit_vertical_drift, foot_vertex_indices,
+                              get_foot_vertices)
 from tqdm import tqdm
 
 # TennisProject/court_reference.py and main.py. These are reference-image
@@ -37,8 +42,9 @@ TP_COURT_POINTS = np.array([
 ], dtype=np.float64)
 HIP_INDICES = (11, 12)  # GVHMR/hmr4d/configs/demo.yaml: COCO17.
 HIP_CONFIDENCE_THRESHOLD = 0.4
-MAX_COURT_REPROJECTION_PX = 8.0  # At 640x360, including estimated-K error.
+MAX_COURT_REPROJECTION_PX = 8.0  # At 640x360, after court focal calibration.
 MAX_COURT_KEYPOINT_ERROR_PX = 2.0
+COURT_FOCAL_SCALE_BOUNDS = (.1, 10.)
 
 
 def add_input_arguments(parser):
@@ -76,12 +82,8 @@ def court_points_meters():
                             np.zeros(len(TP_COURT_POINTS))))
 
 
-def estimate_court_camera(inv_matrix, intrinsic, court_kps=None):
-    """Fit court->OpenCV camera extrinsics; coordinates are 640x360 pixels.
-
-    H supplies subpixel court correspondences; rounded CSV court_kps validate
-    the coordinate scaling. The saved K is an estimate, so expose fit residuals.
-    """
+def _court_camera_correspondences(inv_matrix, intrinsic, court_kps):
+    """Validate coordinates and recover subpixel court image correspondences."""
     import cv2
 
     h = np.asarray(inv_matrix, dtype=np.float64)
@@ -90,6 +92,9 @@ def estimate_court_camera(inv_matrix, intrinsic, court_kps=None):
         raise ValueError('Missing or singular image-to-court homography')
     if k.shape != (3, 3) or not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:
         raise ValueError('Invalid camera intrinsics')
+    if (not np.allclose(k[2], [0, 0, 1])
+            or abs(k[0, 1]) > 1e-8 or abs(k[1, 0]) > 1e-8):
+        raise ValueError('Expected zero-skew pinhole intrinsics')
     image_points = cv2.perspectiveTransform(TP_COURT_POINTS[:, None], np.linalg.inv(h))[:, 0]
     if not np.isfinite(image_points).all():
         raise ValueError('Homography projects court points to infinity')
@@ -99,7 +104,13 @@ def estimate_court_camera(inv_matrix, intrinsic, court_kps=None):
         disagreement = np.linalg.norm(court_kps - image_points, axis=1).max()
         if disagreement > MAX_COURT_KEYPOINT_ERROR_PX:
             raise ValueError(f'Court keypoints/homography disagree by {disagreement:.2f}px; check resolution/source')
-    world_points = court_points_meters()
+    return court_points_meters(), image_points
+
+
+def _fit_court_extrinsics(world_points, image_points, intrinsic):
+    import cv2
+
+    k = intrinsic
     ok, rvec, tvec = cv2.solvePnP(world_points, image_points, k, None,
                                  flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok:
@@ -110,9 +121,94 @@ def estimate_court_camera(inv_matrix, intrinsic, court_kps=None):
     depth = (world_points @ rotation.T + translation)[:, 2]
     projected = cv2.projectPoints(world_points, rvec, tvec, k, None)[0][:, 0]
     rms = float(np.sqrt(np.mean(np.sum((projected - image_points) ** 2, axis=1))))
-    if not np.isfinite(rms) or rms > MAX_COURT_REPROJECTION_PX or center[2] <= 0 or np.any(depth <= 0):
+    if not np.isfinite(rms) or center[2] <= 0 or np.any(depth <= 0):
         raise ValueError(f'Invalid court camera fit (RMS={rms:.2f}px, camera height={center[2]:.2f}m)')
     return rotation, translation, rms
+
+
+def _check_court_reprojection(rotation, translation, rms):
+    if rms > MAX_COURT_REPROJECTION_PX:
+        center = -rotation.T @ translation
+        raise ValueError(f'Invalid court camera fit (RMS={rms:.2f}px, camera height={center[2]:.2f}m)')
+
+
+def estimate_court_camera(inv_matrix, intrinsic, court_kps=None):
+    """Fit extrinsics with a fixed K; coordinates are 640x360 pixels.
+
+    Use calibrate_court_camera for GVHMR inputs: their K is an assumed model
+    input (normally image-diagonal focal length), not recovered video calibration.
+    """
+    world, pixels = _court_camera_correspondences(inv_matrix, intrinsic, court_kps)
+    rotation, translation, rms = _fit_court_extrinsics(world, pixels, np.asarray(intrinsic))
+    _check_court_reprojection(rotation, translation, rms)
+    return rotation, translation, rms
+
+
+def calibrate_court_camera(inv_matrix, intrinsic_prior, court_kps=None):
+    """Refine focal length from the metric court, then fit court->camera pose.
+
+    K_fullimg is the intrinsics assumption supplied to GVHMR. Its principal point
+    and fx/fy ratio are retained, while one common focal multiplier is fitted to
+    court reprojection. Use the returned K for hip rays as well as extrinsics.
+    There is no residual-threshold relaxation or unchecked fallback. In the
+    frontoparallel limit a plane cannot identify focal length: explicitly retain
+    the prior and mark it unobservable, subject to the same validation.
+    """
+    import cv2
+    from scipy.optimize import minimize_scalar
+
+    prior = np.asarray(intrinsic_prior, dtype=np.float64)
+    world, pixels = _court_camera_correspondences(inv_matrix, prior, court_kps)
+    # Metric court XY -> reference pixels -> image pixels. A frontoparallel
+    # plane has no perspective terms, so focal and distance cannot be separated.
+    metric_to_reference = np.array([
+        [1/TP_METERS_PER_PIXEL[0], 0, TP_NET_CENTER[0]],
+        [0, 1/TP_METERS_PER_PIXEL[1], TP_NET_CENTER[1]],
+        [0, 0, 1.]])
+    metric_h = np.linalg.solve(np.asarray(inv_matrix, dtype=float), metric_to_reference)
+    normalized_h = np.linalg.solve(prior, metric_h)
+    perspective = float(np.sum(normalized_h[2, :2]**2) / np.sum(normalized_h[:, :2]**2))
+    observable = perspective > 1e-8
+
+    def fit(log_scale):
+        calibrated = prior.copy()
+        calibrated[[0, 1], [0, 1]] *= np.exp(log_scale)
+        rotation, translation, rms = _fit_court_extrinsics(world, pixels, calibrated)
+        return rotation, translation, calibrated, rms
+
+    try:
+        prior_rms = fit(0.)[3]
+    except (ValueError, cv2.error):
+        prior_rms = None
+
+    log_scale = 0.
+    if observable:
+        def objective(value):
+            try:
+                return fit(value)[3]**2
+            except (ValueError, cv2.error):
+                return 1e12
+
+        bounds = np.log(COURT_FOCAL_SCALE_BOUNDS)
+        # Coarse bracketing avoids trusting a single local PnP minimum over a
+        # wide focal range. All candidates must put the court in front of an
+        # above-ground camera.
+        grid = np.unique(np.r_[np.linspace(*bounds, 17), 0.])
+        scores = np.array([objective(value) for value in grid])
+        best = int(np.argmin(scores))
+        if best == 0 or best == len(grid)-1 or scores[best] >= 1e12:
+            raise ValueError('Court focal calibration has no physical interior solution within focal bounds')
+        result = minimize_scalar(objective, bounds=(grid[best-1], grid[best+1]),
+                                 method='bounded', options={'xatol': 1e-9})
+        if not result.success:
+            raise ValueError('Court focal calibration did not converge')
+        log_scale = float(result.x)
+    rotation, translation, calibrated, rms = fit(log_scale)
+    _check_court_reprojection(rotation, translation, rms)
+    return rotation, translation, calibrated, rms, {
+        'focal_scale': float(np.exp(log_scale)), 'focal_observable': observable,
+        'gvhmr_prior_reprojection_rms_px': prior_rms,
+    }
 
 
 def intersect_rays_at_height(image_points, intrinsic, rotation, translation, heights):
@@ -193,9 +289,9 @@ def load_correction_inputs(gvhmr_dir, csv_path, disable_xy=False, disable_ik=Fal
         if tuple(logits.shape) != (1, count, 6) or not torch.isfinite(logits).all():
             raise ValueError('GVHMR stationary logits must be finite with shape (1, frames, 6)')
         context['stationary_probability'] = logits[0, :, :4].sigmoid().numpy()
-    elif not disable_ik:
-        raise ValueError('Contact IK requires net_outputs/static_conf_logits in hmr4d_results.pt; '
-                         'regenerate GVHMR results or use --disable-ik-correction')
+    else:
+        raise ValueError('Vertical drift correction requires net_outputs/static_conf_logits '
+                         'in hmr4d_results.pt; regenerate GVHMR results')
     provenance = {
         'gvhmr_dir': str(directory), 'tennisproject_data': str(csv_path),
         'amass_data': str(amass_paths[0]), 'source': source,
@@ -203,6 +299,7 @@ def load_correction_inputs(gvhmr_dir, csv_path, disable_xy=False, disable_ik=Fal
         'frame_join': 'CSV global_frame = source.start_frame + motion frame; end_frame is exclusive; no skipped frames',
         'input_video_size': [int(width), int(height)],
         'xy_enabled': not disable_xy,
+        'ground_correction_version': 2,
         'coordinate_system': {'units': 'meters', 'origin': 'net center on ground',
                               'x': 'reference court right', 'y': 'toward far baseline', 'z': 'up',
                               'near_baseline_y': -COURT_LENGTH / 2,
@@ -214,28 +311,27 @@ def load_correction_inputs(gvhmr_dir, csv_path, disable_xy=False, disable_ik=Fal
                       'max_court_keypoint_error_px': MAX_COURT_KEYPOINT_ERROR_PX},
         'xy_temporal_smoothing': False,
         'ik_enabled': not disable_ik,
-        'z_correction': 'existing multi-window foot/RANSAC correction, before court alignment',
-        'downstream_height_adjustment': 'MotionLib may additionally subtract min_verts_h - ground_tolerance',
+        'z_correction': 'geometry-supported vertical drift with pelvis/sole flight checks; stationary foot locks separate, before court alignment',
+        'downstream_height_adjustment': 'Explicit floor Z=0; min_verts_h=0 prevents mean-airborne-height subtraction',
     }
-    # Contact predictions must belong to this exported motion even when court
-    # XY correction is disabled. Keep the no-IK/no-XY legacy path independent.
-    if not disable_xy or not disable_ik:
-        global_params = results['smpl_params_global']
-        global_orient = global_params['global_orient'].numpy()
-        if (global_orient.shape != (count, 3)
-                or tuple(global_params['transl'].shape) != (count, 3)
-                or tuple(global_params['body_pose'].shape) != (count, 63)):
-            raise ValueError('GVHMR global motion and AMASS frame counts/shapes disagree')
-        export_rotation = Rotation.from_euler('x', np.pi / 2).as_matrix()
-        amass_rotation = Rotation.from_rotvec(entry['pose_aa'][:, :3]).as_matrix()
-        expected_rotation = export_rotation @ Rotation.from_rotvec(global_orient).as_matrix()
-        expected_trans = global_params['transl'].numpy() @ export_rotation.T
-        expected_trans[:, 2] -= expected_trans[0, 2] - 0.92
-        if (not np.allclose(amass_rotation, expected_rotation, atol=1e-5)
-                or not np.allclose(entry['pose_aa'][:, 3:66], global_params['body_pose'].numpy(), atol=1e-5)
-                or not np.allclose(entry['trans_orig'], expected_trans, atol=1e-5)
-                or not np.allclose(entry['beta'][:10], global_params['betas'][0].numpy()[:10], atol=1e-5)):
-            raise ValueError('AMASS and hmr4d_results do not describe the same exported motion')
+    # Grounding always uses stationary predictions, including with XY and IK
+    # disabled. Verify that they belong to the exported motion in every mode.
+    global_params = results['smpl_params_global']
+    global_orient = global_params['global_orient'].numpy()
+    if (global_orient.shape != (count, 3)
+            or tuple(global_params['transl'].shape) != (count, 3)
+            or tuple(global_params['body_pose'].shape) != (count, 63)):
+        raise ValueError('GVHMR global motion and AMASS frame counts/shapes disagree')
+    export_rotation = Rotation.from_euler('x', np.pi / 2).as_matrix()
+    amass_rotation = Rotation.from_rotvec(entry['pose_aa'][:, :3]).as_matrix()
+    expected_rotation = export_rotation @ Rotation.from_rotvec(global_orient).as_matrix()
+    expected_trans = global_params['transl'].numpy() @ export_rotation.T
+    expected_trans[:, 2] -= expected_trans[0, 2] - 0.92
+    if (not np.allclose(amass_rotation, expected_rotation, atol=1e-5)
+            or not np.allclose(entry['pose_aa'][:, 3:66], global_params['body_pose'].numpy(), atol=1e-5)
+            or not np.allclose(entry['trans_orig'], expected_trans, atol=1e-5)
+            or not np.allclose(entry['beta'][:10], global_params['betas'][0].numpy()[:10], atol=1e-5)):
+        raise ValueError('AMASS and hmr4d_results do not describe the same exported motion')
     if disable_xy:
         provenance['coordinate_system'] = {'units': 'meters', 'z': 'up', 'xy': 'original GVHMR frame'}
         return data, context, provenance
@@ -265,29 +361,43 @@ def load_correction_inputs(gvhmr_dir, csv_path, disable_xy=False, disable_ik=Fal
         raise ValueError(f'Unusable processed hip detections at motion frames {np.flatnonzero(~valid)[:10].tolist()}')
     scale = np.array(TP_IMAGE_SIZE) / [width, height]
     k[:, :2, :] *= scale[None, :, None]
-    rotations, translations, errors = [], [], []
+    prior_k = k.copy()
+    rotations, translations, errors, calibrated_k, focal_diagnostics = [], [], [], [], []
     for frame, row in selected.iterrows():
         try:
             # NumPy's CSV matrix string has whitespace/newlines, not commas.
             values = np.fromstring(str(row.inv_matrix).replace('[', ' ').replace(']', ' '), sep=' ')
             h = values.reshape(3, 3)
             court_kps = np.asarray(ast.literal_eval(row.court_kps), dtype=np.float64) * scale
-            rotation, translation, error = estimate_court_camera(h, k[len(rotations)], court_kps)
+            rotation, translation, frame_k, error, focal_info = calibrate_court_camera(
+                h, prior_k[len(rotations)], court_kps)
         except (ValueError, SyntaxError, TypeError) as exc:
             raise ValueError(f'CSV global_frame {frame}: {exc}') from exc
         rotations.append(rotation)
         translations.append(translation)
         errors.append(error)
+        calibrated_k.append(frame_k)
+        focal_diagnostics.append(focal_info)
+    k = np.stack(calibrated_k)
     rotations, translations = np.stack(rotations), np.stack(translations)
     yaw_rotation, yaw, residual = court_heading_rotations(
         rotations, Rotation.from_rotvec(incam).as_matrix(), amass_rotation)
     context.update(intrinsic=k, camera_rotation=rotations, camera_translation=translations,
                    hip_pixels=hips[:, :, :2].mean(axis=1) * scale, yaw_rotation=yaw_rotation)
     provenance['camera'] = {
-        'method': 'solvePnP with saved K and homography court correspondences; zero distortion assumed',
-        'intrinsics_source': 'hmr4d_results.pt/K_fullimg (GVHMR normally estimates focal length)',
+        'method': 'court-derived focal refinement + solvePnP; zero distortion assumed',
+        'intrinsics_source': 'metric court homography; GVHMR K_fullimg supplies principal point and fx/fy ratio',
+        'gvhmr_intrinsics_note': 'K_fullimg is a supplied model input, normally image-diagonal focal length; not measured calibration',
+        'focal_scale_search_bounds': list(COURT_FOCAL_SCALE_BOUNDS),
+        'unobservable_focal_policy': 'retain GVHMR prior for frontoparallel court; still enforce physical and reprojection checks',
         'rotation_convention': 'p_camera = R_court_to_camera @ p_court + t_court_to_camera',
         'intrinsics_640x360': k,
+        'gvhmr_intrinsics_640x360': prior_k,
+        'focal_scale_from_gvhmr': np.array([item['focal_scale'] for item in focal_diagnostics]),
+        'focal_observable': np.array([item['focal_observable'] for item in focal_diagnostics]),
+        'gvhmr_prior_reprojection_rms_640x360_px': np.array([
+            np.nan if item['gvhmr_prior_reprojection_rms_px'] is None
+            else item['gvhmr_prior_reprojection_rms_px'] for item in focal_diagnostics]),
         'court_to_camera_rotation': rotations, 'court_to_camera_translation': translations,
         'reprojection_rms_640x360_px': np.asarray(errors),
         'reprojection_rms_median_px': float(np.median(errors)),
@@ -297,6 +407,7 @@ def load_correction_inputs(gvhmr_dir, csv_path, disable_xy=False, disable_ik=Fal
         'hip_confidence_note': 'Processed ViTPose scores include validity=1 for upstream interpolated joints',
     }
     print(f'Court calibration: median/max RMS {np.median(errors):.2f}/{max(errors):.2f}px at 640x360')
+    print(f"Court focal scale relative to GVHMR input: median {np.median(provenance['camera']['focal_scale_from_gvhmr']):.3f}")
     return data, context, provenance
 
 
@@ -339,7 +450,9 @@ def save_correction_metadata(out_dir, args, provenance, sequences):
     diagnostics = {'camera': {}, 'sequences': {}}
     if 'camera' in metadata:
         camera = metadata['camera'] = dict(metadata['camera'])
-        for key in ('intrinsics_640x360', 'court_to_camera_rotation',
+        for key in ('intrinsics_640x360', 'gvhmr_intrinsics_640x360',
+                    'focal_scale_from_gvhmr', 'focal_observable',
+                    'gvhmr_prior_reprojection_rms_640x360_px', 'court_to_camera_rotation',
                     'court_to_camera_translation', 'reprojection_rms_640x360_px',
                     'world_to_court_yaw_radians', 'discarded_tilt_radians'):
             if key in camera:
@@ -351,6 +464,8 @@ def save_correction_metadata(out_dir, args, provenance, sequences):
         for key in ('reconstructed_hip_midpoint_m', 'original_root_m', 'corrected_root_m'):
             if key in summary:
                 arrays[key] = np.asarray(summary.pop(key))
+        if 'ground_diagnostics' in summary:
+            arrays['ground'] = summary.pop('ground_diagnostics')
         if 'ik_diagnostics' in summary:
             arrays['ik'] = summary.pop('ik_diagnostics')
         metadata['sequences'][str(name)] = summary
@@ -364,326 +479,71 @@ def save_correction_metadata(out_dir, args, provenance, sequences):
         yaml.safe_dump(metadata, stream, sort_keys=False)
 
 
-def get_foot_vertices(verts):
-    """
-    Extract left and right foot vertices from SMPL mesh.
-    
-    Args:
-        verts: (T, V, 3) vertex positions
-    
-    Returns:
-        left_foot_verts: (T, N, 3) left foot vertices
-        right_foot_verts: (T, N, 3) right foot vertices
-    """
-    # SMPL foot vertex indices (approximate - may need adjustment based on your SMPL model)
-    # These are typical foot vertex indices in SMPL, but you may need to verify for your specific model
-    left_foot_indices = [
-        3216, 3217, 3218, 3219, 3220, 3221, 3222, 3223, 3224, 3225,  # Left foot bottom
-        3226, 3227, 3228, 3229, 3230, 3231, 3232, 3233, 3234, 3235,
-        3236, 3237, 3238, 3239, 3240, 3241, 3242, 3243, 3244, 3245,
-        3246, 3247, 3248, 3249, 3250, 3251, 3252, 3253, 3254, 3255
-    ]
-    
-    right_foot_indices = [
-        6746, 6747, 6748, 6749, 6750, 6751, 6752, 6753, 6754, 6755,  # Right foot bottom
-        6756, 6757, 6758, 6759, 6760, 6761, 6762, 6763, 6764, 6765,
-        6766, 6767, 6768, 6769, 6770, 6771, 6772, 6773, 6774, 6775,
-        6776, 6777, 6778, 6779, 6780, 6781, 6782, 6783, 6784, 6785
-    ]
-    
-    left_foot_verts = verts[:, left_foot_indices, :]
-    right_foot_verts = verts[:, right_foot_indices, :]
-    
-    return left_foot_verts, right_foot_verts
+def detect_ground_contacts_with_feet(verts, stationary_probability, foot_indices,
+                                     foot_joints, fps=30.):
+    """Return strict stationary support for foot locking (legacy helper API)."""
+    heights = np.stack([foot[:, :, 2].min(axis=1)
+                        for foot in get_foot_vertices(verts, foot_indices)], axis=1)
+    return detect_support(heights, stationary_probability, foot_joints, fps)
 
-def detect_ground_contacts_with_feet(verts, window_size=3, prominence=0.02, foot_threshold=0.05):
-    """
-    Detect ground contact points using both feet information.
-    
-    Args:
-        verts: (T, V, 3) vertex positions
-        window_size: Size of smoothing window
-        prominence: Minimum prominence for peak detection
-        foot_threshold: Maximum height difference between feet to consider as ground contact
-    
-    Returns:
-        valley_indices: Indices of detected ground contact frames
-        foot_contact_info: List of (frame_idx, left_foot_z, right_foot_z, use_both_feet) tuples
-    """
-    # Get foot vertices
-    left_foot_verts, right_foot_verts = get_foot_vertices(verts)
-    
-    # Get minimum Z-coordinate for each frame (overall feet position)
-    min_verts_z = verts[:, :, 2].min(axis=1)
-    
-    # Get minimum Z-coordinate for each foot
-    left_foot_z = left_foot_verts[:, :, 2].min(axis=1)
-    right_foot_z = right_foot_verts[:, :, 2].min(axis=1)
-    
-    # Smooth the signal to reduce noise
-    smoothed = np.convolve(min_verts_z, np.ones(window_size)/window_size, mode='same')
-    
-    # Find valleys (negative peaks)
-    valley_indices, _ = find_peaks(-smoothed, prominence=prominence)
-    
-    # Check foot contact information for each valley
-    foot_contact_info = []
-    for idx in valley_indices:
-        left_z = left_foot_z[idx]
-        right_z = right_foot_z[idx]
-        
-        # Check if both feet are close to the ground
-        feet_height_diff = abs(left_z - right_z)
-        use_both_feet = feet_height_diff < foot_threshold
-        
-        foot_contact_info.append((idx, left_z, right_z, use_both_feet))
-    
-    return valley_indices, foot_contact_info
 
-def fit_ground_plane_ransac_with_feet(verts, foot_contact_info, time_coords):
-    """
-    Fit a plane to the ground contact points using both feet when available.
-    
-    Args:
-        verts: (T, V, 3) vertex positions
-        foot_contact_info: List of (frame_idx, left_foot_z, right_foot_z, use_both_feet) tuples
-        time_coords: (T,) time coordinates for each frame
-    
-    Returns:
-        ground_plane: RANSAC model that takes (x, y, t) and returns z
-    """
-    if len(foot_contact_info) < 3:
-        # If not enough valleys, use all frames with single foot
-        foot_contact_info = [(i, verts[i, :, 2].min(), verts[i, :, 2].min(), False) 
-                            for i in range(len(verts))]
-    
-    # Get foot vertices
-    left_foot_verts, right_foot_verts = get_foot_vertices(verts)
-    
-    # Extract ground contact points
-    ground_points = []
-    for frame_idx, left_z, right_z, use_both_feet in foot_contact_info:
-        if use_both_feet:
-            # Use both feet for ground plane estimation
-            # Get foot vertex positions (X, Y coordinates)
-            left_foot_pos = left_foot_verts[frame_idx, :, :2].mean(axis=0)  # Average X, Y
-            right_foot_pos = right_foot_verts[frame_idx, :, :2].mean(axis=0)  # Average X, Y
-            
-            # Add both feet as ground points
-            ground_points.append([
-                left_foot_pos[0],   # X
-                left_foot_pos[1],   # Y
-                time_coords[frame_idx],  # T
-                left_z              # Z
-            ])
-            ground_points.append([
-                right_foot_pos[0],  # X
-                right_foot_pos[1],  # Y
-                time_coords[frame_idx],  # T
-                right_z             # Z
-            ])
-        else:
-            # Use single foot (minimum Z-coordinate)
-            min_z_idx = np.argmin(verts[frame_idx, :, 2])
-            ground_points.append([
-                verts[frame_idx, min_z_idx, 0],  # X
-                verts[frame_idx, min_z_idx, 1],  # Y
-                time_coords[frame_idx],          # T
-                verts[frame_idx, min_z_idx, 2]   # Z
-            ])
-    
-    ground_points = np.array(ground_points)
-    
-    # Fit plane using RANSAC: Z = a*X + b*Y + c*T + d
-    X = ground_points[:, :3]  # X, Y, T
-    Z = ground_points[:, 3]   # Z
-    
-    # Use RANSAC for robust fitting
-    model = RANSACRegressor(
-        estimator=LinearRegression(),
-        min_samples=3,
-        max_trials=100,
-        residual_threshold=0.1,
-        random_state=42
-    )
-    model.fit(X, Z)
-    
-    return model
-
-def get_multi_frequency_windows(T, base_window=15, frequencies=(1, 2)):
-    """
-    Generate overlapping windows at multiple frequencies for robust estimation.
-    
-    Args:
-        T: Total number of frames
-        base_window: Base window size
-        frequencies: List of frequency multipliers
-    
-    Returns:
-        windows: List of (start_frame, end_frame) tuples
-    """
-    windows = []
-    
-    for freq in frequencies:
-        window_size = base_window * freq
-        step_size = base_window // 2  # 50% overlap
-        
-        for start_frame in range(0, T, step_size):
-            end_frame = min(start_frame + window_size, T)
-            if end_frame - start_frame >= base_window:  # Ensure minimum window size
-                windows.append((start_frame, end_frame))
-    
-    return windows
-
-def correct_ground_height(verts, root_trans, fps=30.0, base_window=15,
-                          plot_results=True, sequence_name="",
-                          out_dir=".", show_plots=True, diagnostics=None):
-    """
-    Correct the ground height using multi-frequency sampling and RANSAC with foot information.
-    First applies local plane corrections, then shifts to align with z=0.
-    
-    Args:
-        verts: (T, V, 3) vertex positions
-        root_trans: (T, 3) root translations
-        fps: Frames per second
-        base_window: Base window size for multi-frequency sampling
-        plot_results: Whether to create plots showing the correction
-        sequence_name: Name of the sequence for plot titles
-        out_dir: Directory for diagnostic plots
-        show_plots: Whether to display diagnostic plots interactively
-    
-    Returns:
-        corrected_root_trans: (T, 3) corrected root translations
-    """
-    T = verts.shape[0]
-    time_coords = np.arange(T) / fps
-    
-    # Get minimum Z-coordinate for each frame (feet position)
-    min_verts_z = verts[:, :, 2].min(axis=1)
-    
-    # Store data for plotting
-    original_heights = min_verts_z.copy()
-    corrected_heights = min_verts_z.copy()
-    valley_points = []
-    window_boundaries = []
-    
-    # Generate multi-frequency windows
-    windows = get_multi_frequency_windows(T, base_window)
-    print(f"Generated {len(windows)} overlapping windows for multi-frequency sampling")
-    
-    # Calculate corrected ground height for each frame
-    corrected_root_trans = root_trans.copy()
-    
-    # For each frame, collect predictions from all relevant windows
-    frame_predictions = [[] for _ in range(T)]
-    frame_weights = [[] for _ in range(T)]
-    frame_plane_offsets = [[] for _ in range(T)]  # Store plane offsets from z=0
-
-    
-    # Process each window
-    for window_idx, (start_frame, end_frame) in enumerate(windows):
-        window_frames = np.arange(start_frame, end_frame)
-        
-        if window_idx % 10 == 0:  # Print progress every 10 windows
-            print(f"Processing window {window_idx+1}/{len(windows)}: frames {start_frame}-{end_frame-1}")
-        
-        # Get data for this window
-        window_verts = verts[window_frames]
-        window_time_coords = time_coords[window_frames]
-        # Detect ground contact points using foot information
-        valley_indices, foot_contact_info = detect_ground_contacts_with_feet(window_verts)
-        
-        # Convert valley indices to global frame indices
-        global_valley_indices = window_frames[valley_indices]
-        
-        # Store valley points for plotting
-        for idx in global_valley_indices:
-            valley_points.append((idx, min_verts_z[idx]))
-        
-        # Store window boundaries for plotting
-        window_boundaries.append((start_frame, end_frame))
-        
-        # Fit ground plane using RANSAC with foot information for this window
-        ground_model = fit_ground_plane_ransac_with_feet(window_verts, foot_contact_info, window_time_coords)
-        
-        # Calculate the offset of this local plane from z=0
-        # Use the center of the window to estimate the plane offset
-        window_center_idx = (start_frame + end_frame) // 2
-        window_center_x = root_trans[window_center_idx, 0]
-        window_center_y = root_trans[window_center_idx, 1]
-        window_center_time = time_coords[window_center_idx]
-        
-        # Predict the local plane height at window center
-        local_plane_height = ground_model.predict([[window_center_x, window_center_y, window_center_time]])[0]
-        plane_offset_from_z0 = local_plane_height  # Distance from local plane to z=0
-        
-        # Generate predictions for all frames in this window
-        for local_idx, global_idx in enumerate(window_frames):
-            # Get current root position
-            current_root_x = root_trans[global_idx, 0]
-            current_root_y = root_trans[global_idx, 1]
-            current_time = window_time_coords[local_idx]
-            
-            # Predict ground height using this window's model (local plane)
-            predicted_ground_z = ground_model.predict([[current_root_x, current_root_y, current_time]])[0]
-            
-            # Calculate weight based on distance from window center
-            window_center = (start_frame + end_frame) / 2
-            distance_from_center = abs(global_idx - window_center)
-            weight = np.exp(-distance_from_center / (base_window / 2))  # Gaussian weight
-            
-            # Store prediction, weight, and plane offset
-            frame_predictions[global_idx].append(predicted_ground_z)
-            frame_weights[global_idx].append(weight)
-            frame_plane_offsets[global_idx].append(plane_offset_from_z0)
-    
-    # Combine predictions using weighted average and apply z=0 alignment
-    print("Combining predictions and aligning to z=0...")
-    for t in range(T):
-        if frame_predictions[t]:
-            # Weighted average of all predictions for this frame
-            predictions = np.array(frame_predictions[t])
-            weights = np.array(frame_weights[t])
-            plane_offsets = np.array(frame_plane_offsets[t])
-            
-            # Normalize weights
-            weights = weights / weights.sum()
-            
-            # Calculate weighted average prediction (local plane)
-            predicted_local_ground_z = np.sum(predictions * weights)
-            
-            # Calculate weighted average plane offset from z=0
-            weighted_plane_offset = np.sum(plane_offsets * weights)
-            
-            # Get current minimum Z-coordinate
-            current_min_z = min_verts_z[t]
-            
-            # Apply two-step correction:
-            # 1. First, correct to local plane (maintain relative relationships)
-            local_height_diff = predicted_local_ground_z - current_min_z
-            
-            # 2. Then, shift everything so local plane aligns with z=0
-            global_height_diff = local_height_diff - weighted_plane_offset
-            
-            # Apply correction to root translation
-            corrected_root_trans[t, 2] += global_height_diff
-            
-            # Update corrected heights for plotting
-            corrected_heights[t] = current_min_z + global_height_diff
-
+def correct_ground_height(verts, root_trans, fps=30., plot_results=True,
+                          sequence_name="", out_dir=".", show_plots=True,
+                          diagnostics=None, *, stationary_probability,
+                          foot_indices, foot_joints):
+    """Subtract contact-supported drift, preserving the original flight motion."""
+    heights = np.stack([foot[:, :, 2].min(axis=1)
+                        for foot in get_foot_vertices(verts, foot_indices)], axis=1)
+    minimum = verts[:, :, 2].min(axis=1)
+    drift, ground_diagnostics = fit_vertical_drift(
+        heights, stationary_probability, foot_joints, minimum, fps=fps,
+        pelvis_height=root_trans[:, 2])
+    corrected = root_trans.copy()
+    corrected[:, 2] -= drift
+    support_frames = np.flatnonzero(ground_diagnostics['support_mask'].any(axis=1))
+    plot_data = dict(time_coords=np.arange(len(verts))/fps,
+                     original_heights=minimum, corrected_heights=minimum-drift,
+                     valley_points=[(int(t), float(minimum[t])) for t in support_frames],
+                     window_boundaries=[])
     if diagnostics is not None:
-        diagnostics.update(time_coords=time_coords, original_heights=original_heights,
-                           corrected_heights=corrected_heights, valley_points=valley_points,
-                           window_boundaries=window_boundaries)
-    # Create plots if requested
+        diagnostics.update(plot_data)
+        diagnostics['ground_diagnostics'] = ground_diagnostics
     if plot_results:
-        create_ground_correction_plots(
-            time_coords, original_heights, corrected_heights, 
-            valley_points, window_boundaries, sequence_name,
-            out_dir=out_dir, show=show_plots,
-        )
-    
-    return corrected_root_trans
+        create_ground_correction_plots(**plot_data, sequence_name=sequence_name,
+                                       out_dir=out_dir, show=show_plots)
+    return corrected
+
+
+def limit_ik_mesh_penetration(pose, reference, minimum_height, clearance=.002):
+    """Reduce leg edits that put the skinned mesh below the explicit floor.
+
+    The already-grounded reference is feasible. Test progressively smaller
+    rotation edits, and restore it exactly if none clears the floor. The caller
+    recomputes all IK diagnostics from the accepted poses, including residuals.
+    """
+    from scipy.spatial.transform import Rotation
+
+    output = pose.copy()
+    frames = np.arange(len(pose))
+    unsafe = minimum_height(output, frames) < clearance-1e-5
+    limited = unsafe.copy()
+    if not unsafe.any():
+        return output, limited
+    base = Rotation.from_rotvec(reference.reshape(-1, 3)).as_matrix().reshape(-1, 24, 3, 3)
+    changed = Rotation.from_rotvec(pose.reshape(-1, 3)).as_matrix().reshape(-1, 24, 3, 3)
+    delta = Rotation.from_matrix((changed @ base.transpose(0, 1, 3, 2)).reshape(-1, 3, 3)).as_rotvec().reshape(-1, 24, 3)
+    for iteration in range(1, 8):
+        frames = np.flatnonzero(unsafe)
+        if not len(frames):
+            break
+        rotations = (Rotation.from_rotvec((delta[frames]*.5**iteration).reshape(-1, 3)).as_matrix()
+                     .reshape(-1, 24, 3, 3) @ base[frames])
+        output[frames] = Rotation.from_matrix(rotations.reshape(-1, 3, 3)).as_rotvec().reshape(-1, 72)
+        output[frames, :3] = reference[frames, :3]
+        unsafe[frames] = minimum_height(output[frames], frames) < clearance-1e-5
+    output[unsafe] = reference[unsafe]
+    return output, limited
+
 
 def create_ground_correction_plots(time_coords, original_heights, corrected_heights, 
                                   valley_points, window_boundaries, sequence_name,
@@ -723,7 +583,7 @@ def create_ground_correction_plots(time_coords, original_heights, corrected_heig
     if valley_points:
         valley_times = [time_coords[idx] for idx, _ in valley_points]
         valley_heights = [height for _, height in valley_points]
-        ax1.scatter(valley_times, valley_heights, c='green', s=30, label='Z-fit valleys (not IK contacts)', zorder=5)
+        ax1.scatter(valley_times, valley_heights, c='green', s=30, label='Predicted support samples', zorder=5)
     
     # Mark window boundaries
     for start_frame, end_frame in window_boundaries:
@@ -880,7 +740,7 @@ def smpl_robot_context(data_dir="data/smpl"):
 
 
 def correct_smpl_sequence(smpl_data_entry, smpl_local_robot, fps=30.0,
-                          base_window=15, plot_results=True, sequence_name="",
+                          plot_results=True, sequence_name="",
                           xy_context=None, out_dir=".", show_plots=True, disable_ik=False):
     """Reconstruct and correct a sequence for both conversion and visualization.
 
@@ -937,10 +797,21 @@ def correct_smpl_sequence(smpl_data_entry, smpl_local_robot, fps=30.0,
             th_betas=torch.from_numpy(beta[None, :]),
             th_trans=torch.from_numpy(trans),
         )
+        probabilities = (xy_context or {}).get('stationary_probability')
+        if probabilities is None:
+            raise ValueError('Vertical drift correction requires GVHMR stationary_probability, '
+                             'including when IK is disabled')
+        foot_indices = foot_vertex_indices(smpl_parser.lbs_weights.detach().cpu().numpy())
         corrected_root_trans = correct_ground_height(
-            verts.numpy(), root_trans, fps=fps, base_window=base_window,
-            plot_results=False, diagnostics=diagnostics,
+            verts.numpy(), root_trans, fps=fps, plot_results=False, diagnostics=diagnostics,
+            stationary_probability=probabilities, foot_indices=foot_indices,
+            foot_joints=joints[:, [7, 10, 8, 11]].numpy(),
         )
+        ground_diagnostics = diagnostics.pop('ground_diagnostics')
+        alignment_metadata['ground'] = ground_diagnostics['summary']
+        alignment_metadata['ground_diagnostics'] = {
+            key: value for key, value in ground_diagnostics.items() if key != 'summary'}
+        print('Vertical drift:', ground_diagnostics['summary'])
         comparison_root = root_trans.copy()
         comparison_verts = verts
         if xy_enabled:
@@ -977,17 +848,22 @@ def correct_smpl_sequence(smpl_data_entry, smpl_local_robot, fps=30.0,
                 pose=torch.zeros(1, 72), th_betas=torch.from_numpy(beta[None, :]),
                 th_trans=torch.zeros(1, 3))
             # Use the body's actual skinning weights, not guessed vertex ranges.
-            skin = smpl_parser.lbs_weights.detach().cpu().numpy()
-            foot_heights = []
-            for ankle, toe in ((7, 10), (8, 11)):
-                vertices = np.flatnonzero(skin[:, [ankle, toe]].sum(axis=1) > .5)
-                if not len(vertices):
-                    raise ValueError('SMPL skinning weights contain no foot vertices')
-                foot_heights.append(pre_ik_verts[:, vertices, 2].min(dim=1)[0].numpy())
+            foot_heights = [pre_ik_verts[:, vertices, 2].min(dim=1)[0].numpy()
+                            for vertices in foot_indices]
+
+            def minimum_height(candidate, frames):
+                mesh, _ = smpl_parser.get_joints_verts(
+                    pose=torch.from_numpy(candidate), th_betas=torch.from_numpy(beta[None, :]),
+                    th_trans=torch.from_numpy(corrected_trans[frames]))
+                return mesh[:, :, 2].min(dim=1)[0].numpy()
+
             pose_aa, ik_diagnostics = correct_contact_poses(
                 pose_aa, corrected_joints[:, 0].numpy(), rest_joints[0].numpy(),
                 smpl_parser.parents[:24].cpu().numpy(), probabilities,
-                np.stack(foot_heights, axis=1), fps=fps, enabled=not disable_ik)
+                np.stack(foot_heights, axis=1), fps=fps, enabled=not disable_ik,
+                support_mask=ground_diagnostics['stationary_support_mask'], ground_clearance=.002,
+                pose_validator=lambda candidate: limit_ik_mesh_penetration(
+                    candidate, pre_ik_pose, minimum_height))
             # Root translation never enters the solver as an optimization variable.
             if not np.array_equal(pose_aa[:, :3], pre_ik_pose[:, :3]):
                 raise RuntimeError('Contact IK unexpectedly changed root orientation')
@@ -1000,6 +876,10 @@ def correct_smpl_sequence(smpl_data_entry, smpl_local_robot, fps=30.0,
             print('Contact IK:', ik_diagnostics['summary'])
         else:
             alignment_metadata['ik'] = {'enabled': False, 'contact_source': 'unavailable'}
+        mesh_minimum = corrected_verts[:, :, 2].min(dim=1)[0].numpy()
+        if float(mesh_minimum.min()) < .002-1e-5:
+            raise RuntimeError('Final skinned mesh violates the explicit floor constraint')
+        alignment_metadata['ground']['minimum_final_mesh_height_m'] = float(mesh_minimum.min())
 
     pose_quat = sRot.from_rotvec(pose_aa.reshape(-1, 3)).as_quat().reshape(
         batch_size, 24, 4
@@ -1028,6 +908,8 @@ def correct_smpl_sequence(smpl_data_entry, smpl_local_robot, fps=30.0,
         "pre_ik_pose_aa": pre_ik_pose,
         "ik_diagnostics": ik_diagnostics,
         "original_pose_aa": original_pose_aa,
+        "foot_indices": foot_indices,
+        "ground_diagnostics": ground_diagnostics,
         "comparison_root_trans": comparison_root,
         "comparison_verts": comparison_verts,
         "alignment_metadata": alignment_metadata,
@@ -1062,7 +944,8 @@ def build_motion_output(sequence, seq_name, seq_idx, beta_idx):
         'beta': sequence['beta'],
         'beta_idx': beta_idx,
         'gender': sequence['gender'],
-        'min_verts_h': verts[..., 2].min(dim=-1)[0].mean().item(),
+        'min_verts_h': 0.0,  # Already in the explicit court-floor frame, including flights.
+        'ground_reference_z': 0.0,
         'body_scale': 1.0,
         '__name__': "SkeletonMotion",
     })
@@ -1099,6 +982,9 @@ def main(argv=None):
     num_motion_libs = args.num_motion_libs
 
     os.makedirs(args.out_dir, exist_ok=True)
+    marker = Path(args.out_dir) / '.ground_v2_complete'
+    if marker.exists():
+        marker.unlink()
     amass_data, xy_context, provenance = load_correction_inputs(
         args.gvhmr_dir, args.tennisproject_data, args.disable_xy_correction, args.disable_ik_correction)
     completed = {}
@@ -1190,6 +1076,10 @@ def main(argv=None):
             joblib.dump(render_data_dict, render_pkl_path)
             print(f"Saved render data to {render_pkl_path}")
             del motion_lib
+
+    # Versioned only after all requested libraries and metadata are saved.
+    # Older markers must not make the batch script silently reuse v1 outputs.
+    marker.write_text('2\n')
 
 
 if __name__ == "__main__":

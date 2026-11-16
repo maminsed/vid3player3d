@@ -30,7 +30,7 @@ The loader reads these local pickle/PyTorch artifacts as trusted project data.
 The converter's `--num_motion_libs` defaults to 1 and controls output groups,
 not frame sampling. Each folder currently represents one sequence; empty groups
 are skipped. `--num_seq` limits sequences and the plotter also supports
-`--sequence_name` substring matching. `--disable_xy_correction` runs the existing
+`--sequence_name` substring matching. `--disable_xy_correction` runs the vertical
 Z correction in the original GVHMR coordinate frame. Contact IK still runs
 unless `--disable-ik-correction` is also specified.
 
@@ -121,13 +121,15 @@ constants. The court length follows the downstream +/-11.89 m baseline drawing.
 
 ## Camera-aware hip reconstruction and heading
 
-1. Fit each frame's court-to-camera rotation/translation with OpenCV `solvePnP`,
-   using the CSV homography's subpixel court correspondences and GVHMR's saved
-   `K_fullimg`. CSV court keypoints independently check the resolution convention.
+1. Refine each frame's focal length from the metric court homography, retaining
+   the principal point and fx/fy ratio from the scaled `K_fullimg`. Fit the
+   court-to-camera rotation/translation with OpenCV `solvePnP`. CSV court keypoints
+   independently check the resolution convention. Both extrinsics and hip rays
+   use the resulting court-calibrated intrinsics.
 2. Infer GVHMR-world to court rotation from the camera extrinsics and the saved
    camera-space/global SMPL root orientations. Apply its closest yaw rotation
    to the body root orientation; preserve its gravity alignment and joint poses.
-3. Run the existing Z correction on the **original mesh and trajectory**, before
+3. Estimate contact-supported vertical drift on the **original mesh and trajectory**, before
    changing XY or yaw. Reconstruct the hip-midpoint height and its pose-dependent
    offset from the pelvis root using the SMPL joints.
 4. Intersect the hip image ray with the plane at that reconstructed hip height.
@@ -139,10 +141,23 @@ A ground homography applied directly to hips would incorrectly treat their
 height as zero. Here, reconstructed hip height is used even during crouches or
 jumps; the midpoint is still an anatomical/keypoint approximation.
 
-Camera intrinsics are usually **estimated** by GVHMR, not measured calibration.
-Zero lens distortion is assumed. Fits require a camera above the court, positive
+`K_fullimg` is an **input supplied to GVHMR**, not a recovered camera calibration.
+By default, `estimate_K` in `GVHMR/hmr4d/utils/geo/hmr_cam.py` assumes
+`fx=fy=sqrt(width**2+height**2)` and a centered principal point. Alternatively, a
+configured `f_mm` supplies another focal assumption. Using that fixed K for the
+court caused valid clips to fail the reprojection threshold.
+
+The correction now fits a positive common multiplier on fx/fy against the court's
+subpixel correspondences, using physical PnP fits and a bracketed scalar search
+over 0.1–10 times the supplied focal length. Bounds that cannot bracket a physical
+solution fail explicitly. A frontoparallel plane cannot identify focal length;
+such frames retain the prior, report `focal_observable=False`, and still undergo
+the same validation. Principal point, fx/fy ratio, and zero distortion remain
+assumptions. There is no focal or XY temporal smoothing.
+
+Fits require a camera above the court, positive
 point depths, and at most 8 pixels RMS reprojection error at 640x360. This checks
-consistency, not ground-truth accuracy. No temporal XY smoothing is added. Saved
+consistency, not ground-truth accuracy. The threshold is unchanged. Saved
 ViTPose may already contain interpolated low-confidence joints (validity=1 is
 not model confidence), and upstream tracking/court inference has its own filters.
 
@@ -157,32 +172,108 @@ The skeleton uses `corrected_root_trans`; the mesh uses `corrected_trans`.
 Heading alignment rotates about SMPL's true pelvis, accounting for the tiny
 rounding difference in the XML skeleton's pelvis offset.
 
-## Existing Z correction
+## Geometry-supported vertical drift (v2)
 
-The vertical algorithm is unchanged: identify candidate foot contacts, fit
-RANSAC ground models in overlapping 15/30-frame windows, then combine local
-height corrections. Its three-frame height averaging for contact detection is
-retained. This is not a hard foot constraint; corrected feet can still penetrate
-or float above Z=0, and the method does not establish ground-truth jump heights.
-Downstream `MotionLib.get_motion_state(adjust_height=True)` may additionally
-subtract `min_verts_h - ground_tolerance` from Z; no XY transform is applied there.
+`ground_drift.py` replaces the windowed RANSAC correction. The old final equation
+subtracted the current mesh minimum, canceling jump clearance even with a perfect
+ground model. The replacement subtracts a time-varying error from the original
+root trajectory; it does not smooth the root's actual motion.
+
+Foot regions contain vertices with more than 0.5 total skinning weight on that
+side's ankle/toe joints. Their lowest surface points supply sole heights.
+GVHMR predicts joint stationarity, not shoe/floor contact. In v1, requiring a
+high stationarity score left multi-second observation gaps during ordinary
+footwork; the fitted bias could not remove floating inside those gaps.
+
+V2 separates vertical support from horizontal foot locking:
+
+- Strict stationary support retains GVHMR hysteresis (enter 0.8, exit 0.5),
+  ankle/toe horizontal speed at most 0.75 m/s, relative sole height within
+  0.08 m of the lower foot, and at least three frames. Only these intervals
+  can lock a foot horizontally through IK.
+- Additional vertical support accepts a slow ankle OR toe near the lower sole
+  for at least two frames, even with very low GVHMR scores. This accommodates
+  slow sliding, rolling, and brief support. It does not recognize arbitrary
+  fast slides. There is no absolute-height gate before grounding.
+- Candidate flight needs both soles to rise above their endpoint baseline,
+  a coincident pelvis excursion, and sustained downward pelvis acceleration.
+  Both soles are compared against the same estimated floor; a foot already
+  raised before takeoff can descend during a genuine jump. Sole peaks need
+  at least 2.5 cm prominence; acceleration must exceed 2.5 m/s²
+  downward over at least half the excursion core. Candidate durations are
+  0.10–1.30 s. Strong contacts can bracket a whole excursion; otherwise the
+  acceleration interval plus a 0.10 s transition margin bounds it. Strong
+  stationary contacts win at takeoff/landing boundaries. Short raised clip
+  ends also require pelvis displacement and acceleration evidence.
+
+Motion signals are smoothed over 0.045 s for flight inference only; linear
+extrapolation prevents artificial acceleration at clip boundaries. The root
+trajectory itself is not smoothed. These are kinematic hypotheses, not measured
+contacts or independently verified jumps. A reconstructed height bump can still
+mimic flight, and small or unusual jumps can be missed. No image-based contact
+classifier or independent height measurement is used. Geometry-recovered
+supports explicitly set `requires_review` for source-video validation.
+
+One bias knot is fitted at each inferred vertical support frame. Weighted Huber
+residuals (0.02 m scale) target the **lowest sole minus 0.002 m**, rather than
+trying to ground a higher stationary foot while another reconstructed foot
+already sits lower. A squared second-difference penalty, scaled by FPS with a
+0.10 s smoothing parameter, permits increasing or decreasing drift. At support
+knots, lowest-sole clearance must remain within 0.012 m of the 0.002 m target.
+This upper-clearance constraint prevents smoothing from leaving support frames
+hovering. A lower non-foot surface can make that target incompatible with the
+floor constraint; such frames are reported as `support_floor_conflict_frames`.
+
+Flight frames provide no grounding observations. Linear interpolation fills
+gaps, and unsupported clip ends hold the nearest knot. Frames with neither
+support nor flight evidence remain unsupported, not confirmed airborne.
+Clips with no support evidence fail explicitly, including with IK off.
+
+At support knots, the bias cannot lower the mesh below 0.002 m. If the interpolated
+bias would cause penetration inside an unsupported gap, a separate upward-only
+safety lift clears the mesh. This lift does not warp neighboring support estimates;
+it can alter flight shape where the baseline and input geometry are incompatible.
+Diagnostics distinguish `baseline_drift_m`, `safety_lift_m`, and effective `drift_m`.
+Ordinary airborne heights provide no fit observations or downward constraints.
+
+Long unsupported spans, large residual support heights, sparse evidence, and
+large safety lifts set `requires_review` and explanatory `review_reasons` in the
+ground summary. Clearing the floor does not establish true contacts or accurate
+jump heights, and sparse evidence can leave floating unresolved.
+
+New exports use an explicit floor reference of Z=0 and store `min_verts_h=0`.
+Thus `MotionLib.get_motion_state(adjust_height=True)` does not subtract the mean
+airborne height. An explicitly configured `ground_tolerance` still adds its usual
+constant offset. Older motion libraries retain their previous behavior.
+
+The current batch script writes `data/motion_lib_3` and runs headlessly. It
+skips only clips with both serialized artifacts and `.ground_v2_complete`;
+the converter writes that marker after all requested outputs are saved and
+removes it at the beginning of a rerun. A v1 marker cannot skip v2 conversion.
+The script exits nonzero if a clip fails. It does not automatically reject
+`requires_review` clips. Use direct single-clip converter commands and separate
+output directories for small A/B trials; development artifacts are under the
+repository's `tmp/ground_v2_2026-11-12/`, not the existing motion libraries.
 
 ## Contact-anchor IK and A/B comparison
 
 IK is enabled by default in both conversion and the plotting helper. Add
 `--disable-ik-correction` (also accepts `--disable_ik_correction`) for the
-pre-IK baseline. Use separate output directories for the two runs. The batch
-script forwards its arguments and accepts `MOTION_OUTPUT_ROOT`:
+pre-IK baseline. Use separate output directories for the two runs:
 
 ```bash
-# Run from vid2player3d, in the existing environment.
-MOTION_OUTPUT_ROOT=data/motion_lib_2_ik bash extraction_pipeline.sh
-MOTION_OUTPUT_ROOT=data/motion_lib_2_no_ik bash extraction_pipeline.sh --disable-ik-correction
+# Run one clip from vid2player3d, in the existing environment.
+clip=Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene000-002
+python uhc/utils/convert_amass_isaac_correct_ground.py \
+  --gvhmr_dir "../GVHMR/outputs/demo_2/$clip" \
+  --csv "../TennisProject/res_2/$clip.csv" \
+  --out_dir "../tmp/ground_ik/$clip" --no_show
+# Repeat with --disable-ik-correction and a different --out_dir for pre-IK.
 ```
 
 The converter reads `net_outputs/static_conf_logits` from `hmr4d_results.pt`.
-Missing predictions fail explicitly when IK is enabled. With IK disabled,
-available predictions still produce contact diagnostics, but poses stay
+Missing predictions fail explicitly because drift fitting also needs them. With IK disabled,
+predictions still produce contact diagnostics, but poses stay
 unchanged. The two video panels then match and the overlay says `IK OFF`.
 
 `contact_ik.py` uses separate ankle/toe stationary probabilities with hysteresis
@@ -190,7 +281,10 @@ unchanged. The two video panels then match and the overlay says `IK OFF`.
 and at least three consecutive frames per support mode. Foot vertices are
 selected from the actual SMPL skinning weights. Modes are swing, ankle, toe,
 and flat support. Anchors are fixed at the first frame of each accepted mode
-interval, including its existing height; this pass does not redo grounding.
+interval. Their Z is adjusted using the joint-to-sole offset so the contacting
+surface reaches 0.002 m; ankle joint centers are never set to floor height.
+IK is restricted to `stationary_support_mask`; geometry-recovered vertical
+supports do not become horizontal foot locks.
 Flat support fixes ankle position and foot orientation. Toe support fixes the
 toe while allowing input foot rotation around it; ankle support fixes only
 the ankle. Three-frame smoothstep ramps reduce corrections near transitions.
@@ -200,9 +294,11 @@ the input knee bending side, constrains flexion to 5–155 degrees in the full
 geometric solve, and caps each local rotation correction at 60 degrees.
 Blending and correction caps can leave anchor error: these are conservative
 safeguards, not a guarantee of biomechanical feasibility. Unreachable anchors
-are reported rather than moving the root or stretching bones. No extra steps
-are synthesized. Final velocities and mesh height metadata are rebuilt from
-the corrected poses. Downstream height adjustment remains as described above.
+are reported rather than moving the root or stretching bones. A final skinned-mesh
+guard reduces unsafe pose edits toward the pre-IK pose, restoring that feasible
+pose exactly if necessary. Such frames are marked `mesh_limited`; final anchor
+residuals and speeds are recomputed after this guard. No extra steps are synthesized.
+Final velocities are rebuilt from the corrected poses.
 
 The original-vs-court trajectory plots are retained. `args.yml` includes IK
 settings and summary statistics. Per-frame
@@ -227,7 +323,7 @@ mean swing or a mode transition, not zero speed. Crosses on the residual plot
 mark solver-limited frames. A summary gives mean/maximum foot displacement,
 contact/limited frame counts, and the unchanged root. The displacement mean
 includes all frames, including swing. Contact modes are model predictions,
-not measured ground contact; Z-fit valleys are separate from IK contacts.
+not measured ground contact. Z plots mark predicted support observations.
 The plotting script saves `trajectory_and_ground_contacts_<sequence>.png` with
 XY, X/Y over time, corrected 3D motion, and original/corrected foot heights.
 
@@ -244,6 +340,10 @@ every frame is retained, so no explicit frame-index array is saved.
 Per-frame arrays go in `correction_diagnostics.pkl` next to `args.yml`, which
 references it through `diagnostics_file`. Its `camera` dictionary contains
 intrinsics/extrinsics, reprojection errors, yaw corrections, and discarded tilt.
+`intrinsics_640x360` contains the court-calibrated matrices used for reconstruction;
+`gvhmr_intrinsics_640x360` preserves the original supplied matrices. Per-frame
+`focal_scale_from_gvhmr`, `focal_observable`, and
+`gvhmr_prior_reprojection_rms_640x360_px` expose calibration changes and degeneracy.
 Its `sequences[sequence_name]` dictionary contains `reconstructed_hip_midpoint_m`,
 `original_root_m`, and `corrected_root_m`. Positions are meters; original roots
 use the GVHMR frame and corrected roots use the court frame. Row `i` corresponds
@@ -251,6 +351,16 @@ to `source.start_frame + i`. Load with `joblib.load(path)` to get NumPy arrays.
 With XY correction disabled, camera/root correction arrays are absent; IK
 diagnostics are still saved when stationary predictions are available. Use
 distinct output directories to keep separate runs' metadata.
+
+The sequence's `ground` dictionary contains the per-frame baseline/effective
+drift, safety lifts, vertical `support_mask`, strict `stationary_support_mask`,
+`geometry_support_mask`, support confidence, before/after sole heights,
+horizontal joint speeds, pelvis acceleration, knot indices, and active floor
+constraints. `flight_mask` and `flight_intervals` (start, end exclusive) describe
+the final flight hypothesis. `flight_candidates` stores candidate start/end/peak
+triples before strong stationary contacts are restored. Support-height summaries
+measure the lowest sole, not both feet individually. Short summaries and
+settings remain under `sequences[sequence_name]['ground']` in `args.yml`.
 
 ## Shared API and verification
 
@@ -261,10 +371,17 @@ distinct output directories to keep separate runs' metadata.
 - `draw_xy_comparison(...)` supplies the shared XY plotting logic.
 
 ```bash
-MPLBACKEND=Agg python -m unittest discover -s uhc/utils/tests -v
+MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 python -c \
+  'from isaacgym import gymapi; import unittest; unittest.main(module=None, argv=["unittest", "discover", "-s", "uhc/utils/tests", "-v"])'
 ```
 
 Tests cover synthetic elevated-hip camera geometry, body heading, mesh/skeleton
-alignment, unchanged Z behavior, frame matching/resolution, stale inputs, full
-frame retention, import safety, and plot output. Existing motion libraries must
+alignment, jump/crouch preservation under drift, unsupported boundaries, floor
+constraints, grounded export references, frame matching/resolution, stale inputs,
+full frame retention, import safety, and plot output. V2 additionally checks
+low-score sliding support without horizontal locks, ballistic jumps with slow
+horizontal feet at 30/60 FPS, jumps with a previously raised swing foot,
+unilateral foot lifts, pelvis bobs, fast-growing drift at clip boundaries,
+and bounded support clearance. Isaac Gym initializes first
+because the retargeting tests also use MotionLib. Existing motion libraries must
 be regenerated to include court correction.

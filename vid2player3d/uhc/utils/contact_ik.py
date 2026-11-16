@@ -121,13 +121,16 @@ def _solve_leg(local, offsets, parents, root, leg, ankle_target, ankle_rotation,
 
 
 def correct_contact_poses(pose_aa, pelvis, rest_joints, parents, probabilities,
-                          foot_height, fps=30., enabled=True, settings=None):
+                          foot_height, fps=30., enabled=True, settings=None,
+                          support_mask=None, ground_clearance=None, pose_validator=None):
     """Return corrected poses plus per-frame diagnostics, with fixed pelvis.
 
     Flat support fixes ankle position/orientation. Toe support fixes the toe
     while retaining the input foot orientation (allowing a pivot). Ankle-only
-    support fixes the ankle and retains input foot orientation. Anchors stay at
-    their touchdown heights; this pass does not redo grounding.
+    support fixes the ankle and retains input foot orientation. If supplied,
+    ground_clearance grounds the sole by preserving the joint-to-surface offset.
+    support_mask restricts IK to accepted stationary foot locks. An
+    optional mesh validator can reduce unsafe pose edits before diagnostics.
     """
     settings = settings or IKSettings()
     pose = np.asarray(pose_aa)
@@ -143,6 +146,15 @@ def correct_contact_poses(pose_aa, pelvis, rest_joints, parents, probabilities,
         raise ValueError('Contact IK inputs must be finite')
     if fps <= 0 or not np.isfinite(fps) or np.any((probabilities < 0) | (probabilities > 1)):
         raise ValueError('Invalid FPS or stationary probabilities')
+    original_probabilities = probabilities.copy()
+    if support_mask is not None:
+        support_mask = np.asarray(support_mask, dtype=bool)
+        if support_mask.shape != (n, 2):
+            raise ValueError('Support mask must have shape (frames, 2)')
+        probabilities = probabilities.copy()
+        probabilities[~np.repeat(support_mask, 2, axis=1)] = 0.
+    if ground_clearance is not None and (not np.isfinite(ground_clearance) or ground_clearance < 0):
+        raise ValueError('Ground clearance must be finite and nonnegative')
     offsets = np.asarray(rest_joints).copy()
     offsets[1:] -= np.asarray(rest_joints)[parents[1:]]
     if any(np.linalg.norm(offsets[j]) < 1e-6 for leg in LEGS for j in leg[1:]):
@@ -159,6 +171,8 @@ def correct_contact_poses(pose_aa, pelvis, rest_joints, parents, probabilities,
         hip, knee, ankle, toe = leg
         contact_joint = toe if mode == 2 else ankle
         anchor = before[start, contact_joint].copy()
+        if ground_clearance is not None:
+            anchor[2] += ground_clearance - foot_height[start, side]
         for t in range(start, end):
             anchors[t, side] = anchor
             weight = min(1., (t-start+1) / settings.blend_frames, (end-t) / settings.blend_frames)
@@ -174,6 +188,10 @@ def correct_contact_poses(pose_aa, pelvis, rest_joints, parents, probabilities,
                 delta = Rotation.from_matrix(solved[j] @ local[t, j].T).as_rotvec()
                 blended = Rotation.from_rotvec(delta * blend[t, side]).as_matrix() @ local[t, j]
                 output[t, j*3:j*3+3] = Rotation.from_matrix(blended).as_rotvec()
+    mesh_limited = np.zeros(n, dtype=bool)
+    if enabled and pose_validator is not None:
+        output, mesh_limited = pose_validator(output)
+        limited |= mesh_limited[:, None] & (modes != 0)
     after, _ = forward_kinematics(
         Rotation.from_rotvec(output.reshape(-1, 3)).as_matrix().reshape(n, 24, 3, 3),
         offsets, parents, pelvis)
@@ -198,12 +216,15 @@ def correct_contact_poses(pose_aa, pelvis, rest_joints, parents, probabilities,
         'mean_contact_speed_before_mps': float(speed[0][1:][stable].mean()) if stable.any() else None,
         'mean_contact_speed_after_mps': float(speed[1][1:][stable].mean()) if stable.any() else None,
         'max_anchor_residual_m': float(np.nanmax(residual)) if intervals else None,
-        'contact_source': 'GVHMR stationary probabilities + pre-IK skinned foot height; predicted, not measured',
+        'mesh_limited_frames': int(mesh_limited.sum()),
+        'anchor_ground_clearance_m': ground_clearance,
+        'contact_source': 'GVHMR stationary probabilities + pre-IK skinned foot height + optional support mask; predicted',
     }
     return output, {
-        'summary': summary, 'contact_mode': modes, 'stationary_probability': probabilities,
+        'summary': summary, 'contact_mode': modes, 'stationary_probability': original_probabilities,
         'foot_height_before_m': foot_height, 'anchor_m': anchors, 'blend_weight': blend,
         'limited': limited, 'anchor_residual_m': residual,
+        'mesh_limited': mesh_limited,
         'foot_change_m': np.linalg.norm(post_feet-pre_feet, axis=-1).max(-1),
         'speed_before_mps': speed[0], 'speed_after_mps': speed[1],
         'feet_before_m': pre_feet, 'feet_after_m': post_feet,
