@@ -5,8 +5,22 @@ No extra simulator, CPU transfers, or per-environment Python loops are used.
 """
 from dataclasses import dataclass, field
 import math
+import numbers
 import torch
 from vid2player.utils.konia_transform import angle_axis_to_rotation_matrix, rotation_matrix_to_angle_axis
+
+
+def resolve_residual_dof_scale(value=0.1, device='cpu'):
+    """Scalar legacy scale or [elbow X, wrist Y, wrist Z], cached on device."""
+    if isinstance(value, numbers.Real) and not isinstance(value, bool):
+        if math.isfinite(value):
+            return float(value)
+    elif isinstance(value, (list, tuple)) and len(value) == 3:
+        if all(isinstance(x, numbers.Real) and not isinstance(x, bool)
+               and math.isfinite(x) for x in value):
+            return torch.tensor(value, dtype=torch.float32, device=device)
+    raise ValueError('residual_dof_scale must be a finite number or three finite numbers '
+                     '[elbow X, wrist Y, wrist Z]')
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,7 @@ from vid2player.utils.tennis_ball_out_estimator import TennisBallOutEstimator
 from vid2player.utils.common import AverageMeter
 from vid2player.utils.reward_schedule import LinearRewardSchedule
 from vid2player.utils.return_curriculum import ReturnCurriculum, COMPONENTS
-from vid2player.utils.racket_control import resolve_racket_control, InterceptionWindow
+from vid2player.utils.racket_control import resolve_racket_control, resolve_residual_dof_scale, InterceptionWindow
 from vid2player.utils.racket_diagnostics import racket_state_snapshot
 from vid2player.utils.torch_transform import quat_to_rot6d
 from utils import torch_utils
@@ -32,6 +32,8 @@ class PhysicsMVAEController():
         self.device = "cpu"
         if self.device_type == "cuda" or self.device_type == "GPU":
             self.device = "cuda" + ":" + str(self.device_id)
+        self._residual_dof_scale = resolve_residual_dof_scale(
+            self.cfg_v2p.get('residual_dof_scale', 0.1), self.device)
         self.headless = cfg["headless"]
         self.num_envs = cfg["env"]["numEnvs"]
         self.create_sim()
@@ -324,7 +326,7 @@ class PhysicsMVAEController():
         self._res_dof_actions = torch.empty(0)
         if self.cfg_v2p.get('add_residual_dof'):
             self._res_dof_actions = actions[:, self._num_mvae_action:self._num_mvae_action+self._num_res_dof_action].clone() \
-                * self.cfg_v2p.get('residual_dof_scale', 0.1)
+                * self._residual_dof_scale
         self._mvae_player.step(self._mvae_actions, self._res_dof_actions)
         if self.cfg_v2p.get('add_residual_root'):
             self._res_root_actions = actions[:, self._num_mvae_action + self._num_res_dof_action:

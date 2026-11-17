@@ -7,12 +7,54 @@ import torch
 import yaml
 
 from vid2player.utils.racket_control import (
-    InterceptionSettings, InterceptionWindow, resolve_racket_control, corrected_racket_rotations)
+    InterceptionSettings, InterceptionWindow, resolve_racket_control,
+    resolve_residual_dof_scale, corrected_racket_rotations)
 from vid2player.utils.konia_transform import angle_axis_to_rotation_matrix
 from vid2player.tests.test_controller_baseline import residual_player
 
 
 class RacketControlTests(unittest.TestCase):
+    def test_scalar_and_per_axis_residual_scales(self):
+        actions = torch.tensor([[1., -1., .5], [-.5, .25, 1.]])
+        for value in [0.1, 0.4, 1, 0., -0.4]:
+            scale = resolve_residual_dof_scale(value)
+            self.assertIsInstance(scale, float)
+            torch.testing.assert_close(actions * scale, actions * value, rtol=0, atol=0)
+            torch.testing.assert_close(
+                actions * resolve_residual_dof_scale([value] * 3),
+                actions * value, rtol=0, atol=0)
+        legacy = actions * resolve_residual_dof_scale(.4)
+        scaled = actions * resolve_residual_dof_scale([1., .4, .4])
+        torch.testing.assert_close(scaled[:, 1:], legacy[:, 1:], rtol=0, atol=0)
+        torch.testing.assert_close(scaled[:, 0], legacy[:, 0] * 2.5)
+        decoded = torch.eye(3).expand(2, 2, 3, 3).clone()
+        pose, _ = corrected_racket_rotations(decoded, scaled, None, None, 'none')
+        torch.testing.assert_close(pose[:, 0, 0], actions[:, 0] * math.pi / 4)
+        torch.testing.assert_close(pose[:, 1, 1], actions[:, 1] * math.pi / 10)
+        torch.testing.assert_close(pose[:, 1, 2], actions[:, 2] * math.pi / 10)
+        for bad in [True, '0.4', [], [.4], [.4, .4], [[.4, .4, .4]],
+                    [.4, .4, .4, .4], [1., False, .4], float('nan'), [1., float('inf'), .4]]:
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                resolve_residual_dof_scale(bad)
+
+    def test_stage_2_7_keeps_final_rewards_and_loads_2_5(self):
+        root = Path(__file__).resolve().parents[1] / 'cfg/controller/usopen_train_stage_2'
+        old = yaml.safe_load((root / 'high_level_2_5.yaml').read_text())
+        new = yaml.safe_load((root / 'high_level_2_7.yaml').read_text())
+        self.assertEqual(new['env']['physics'], old['env']['physics'])
+        before, after = old['env']['vid2player'], new['env']['vid2player']
+        self.assertEqual(after['residual_dof_scale'], [1., .4, .4])
+        self.assertEqual(after['reward_weights'], before['reward_weights'])
+        self.assertEqual(after['reward_scales'], before['reward_scales'])
+        self.assertEqual(after['return_curriculum']['weights_schedule'], {})
+        self.assertEqual(after['return_curriculum']['scales_schedule'], {})
+        config = new['params']['config']
+        self.assertEqual(config['name'], 'high_level_2_7')
+        self.assertEqual(config['max_epochs'], 300)
+        self.assertTrue(config['pretrained_model_cp'].endswith('high_level_2_5_epoch00550.pth'))
+        self.assertFalse(config['discard_pretrained_sigma'])
+        self.assertFalse(new['params']['load_checkpoint'])
+
     def fixture(self):
         settings = InterceptionSettings(enabled=True)
         window = InterceptionWindow(2, 'cpu', 1/30, settings, .1)
