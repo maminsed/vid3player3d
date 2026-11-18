@@ -53,42 +53,85 @@ come from the player's joint labels, not their position on the screen.
 
 ### 1. Find possible shots using the corrected 3D motion
 
-The joint positions in `--video/mlib_part_*.pth` provide wrist movement, arm
-height and the distance between the hands. The script slightly smooths these
-positions. It measures each wrist relative to its shoulder and turns the
-coordinates with the torso, so running across the court or turning around does
-not by itself look like an arm swing. Distances are divided by the player's
-pelvis-to-chest length, called a **torso length** below.
+The corrected joints in `--video/mlib_part_*.pth` supply all 3D measurements.
+The converter's `args.yml` must confirm court alignment (`xy_enabled: true`
+and Y toward the far baseline). For the near player, positive Y points toward
+the net. No screen-left/screen-right assumption determines anatomical hand labels.
 
-A wrist-speed peak above 2 torso lengths per second starts a possible shot.
-Peaks must stand out by at least 1 torso length per second and be at least
-0.6 seconds apart. The script examines about 0.35 seconds before and 0.45 seconds
-after each peak. Overlapping shot windows are split between their peaks.
+The script smooths joint positions over roughly 0.04 seconds and uses three
+complementary measurements:
 
-For each arm, it calculates:
+- **Wrist minus pelvis, in fixed court axes:** subtracting the pelvis removes
+  running but retains movement caused by shoulder/trunk rotation. The Y velocity
+  distinguishes swinging toward the net from withdrawing an arm backward.
+- **Wrist minus shoulder, rotating with the torso:** measures arm movement and
+  travel separately from body rotation. Its speed alone cannot choose a hand.
+- **Wrist height above the head, elbow angle, and shoulder-to-wrist reach:**
+  describe overhead reach, arm extension, and recovery. An elbow angle near
+  180 degrees means a straight arm.
 
-- **Speed:** the 90th percentile of wrist speed in that window.
-- **Travel:** the size of the wrist's movement in the three torso-relative
-  directions, combined into one distance. This is the span of its positions,
-  not the total distance along its path.
-- **Height:** the highest wrist position above its shoulder before the peak.
-- **Drop:** how far below that height the wrist goes after the peak.
-- **Hand separation:** the fraction of frames where the wrists are more than
-  0.65 torso lengths apart.
+Distances use pelvis-to-chest length (a torso length), except wrist separation
+used for deciding one-arm movement, which uses shoulder width. Velocities are
+in torso lengths per second.
 
-A serve score multiplies arm speed by two factors: overhead height and later
-downward movement. The height factor grows from 0 at 0.35 torso lengths to 1 at
-1.15; the drop factor grows from 0 to 1 over 0.8 torso lengths. Values outside
-these ranges are capped at 0 or 1. A shot is called `serve_like` when the larger
-serve score is at least 2 and a wrist reaches more than 0.6 torso lengths above
-its shoulder. Otherwise it is called `groundstroke_like`. These names describe
-the movement; they do not confirm that the player hit the ball.
+Candidate peaks come from either shoulder-relative wrist speed (minimum 2,
+prominence 1) or forward wrist velocity (minimum 6, prominence 3). Nearby peaks
+less than 0.45 seconds apart are combined, retaining the stronger forward peak.
+Each event extends up to 0.6 seconds before/after its peak; neighboring event
+windows are split at their midpoint. **All scores are calculated after this
+split**, so they describe the same frames used for voting.
 
-For a groundstroke, each arm's score is speed × travel (capped at 1) × hand
-separation. A possible 3D racket-hand choice needs a score of at least 2, travel
-of at least 0.5 torso lengths, and a score at least 1.7 times the other arm's
-score (with the other score floored at 0.25). Speeds of 35 torso lengths per
-second or more reject that choice as implausible.
+For each arm, find its maximum forward velocity within 0.2 seconds of the event
+peak. This is the arm's candidate attack frame, not a detected ball-contact
+frame. The horizontal sweep uses 0.2 seconds before and up to 0.35 seconds
+afterward. Arm opening is measured over a separate loading-to-extension phase:
+
+- Search from at most 0.4 seconds before the attack to roughly 0.067 seconds
+  afterward, staying inside the event. Find the largest elbow opening with the
+  loading frame preceding the extension peak.
+- Measure reach increase from that same loading frame to maximum reach during
+  this opening phase. The elbow and reach can peak before maximum wrist speed.
+- If the elbow has already folded more than 25 degrees from its extension peak
+  by the attack frame, that earlier opening cannot establish extension evidence.
+  A peak after the attack means the arm is still extending, not recovering.
+
+This avoids requiring the arm to continue straightening at its fastest forward
+instant. The short endpoint elbow change is still retained for checking a
+horizontal sweep or recovery; it is saved as `elbow_change_at_attack`.
+
+The stroke checks are:
+
+1. Require forward velocity of at least 6. At that frame, the other wrist must
+   move forward less than half as fast, wrist separation must be at least 1.2
+   shoulder widths, and the average cosine between the two wrist velocities
+   over roughly 0.13 seconds around that frame must be below 0.5. A cosine of 1 means the
+   wrists move in the same direction; -1 means opposite directions. This avoids
+   choosing the faster wrist in a two-handed stroke.
+2. Require **either** elbow opening of at least 25 degrees and reach increase of
+   at least 0.1 torso lengths, **or** a strong horizontal sweep (forward velocity
+   at least 10, horizontal position span at least 1.5 torso lengths, and elbow
+   change greater than -15 degrees), **or** an overhead hitting sequence below.
+   A straight-arm swing can therefore qualify without large elbow extension.
+3. An overhead sequence requires the attacking wrist at least 0.25 torso lengths
+   above the head, a later descent of at least 0.7 torso lengths relative to the
+   head, and elbow opening of at least 20 degrees. `serve_like` includes overhead
+   smashes; it is not a definitive tennis stroke label.
+4. If the opposite wrist was raised at least 0.4 torso lengths above the head
+   0.1–0.9 seconds earlier and has since fallen by at least 0.5, boost the
+   overhead score by 25%. This also supports a clip beginning with the toss arm
+   already raised. **A toss is optional: its absence never disqualifies a smash.**
+
+An arm passing these checks scores forward velocity ×
+(1 + 0.5 × elbow opening / 60), with the opening factor capped between 0 and 1,
+and the optional toss boost applied afterward. Rejected arms score zero. The
+winner must outscore the other arm by at least 1.7 (other score floored at 0.25).
+Shoulder-relative speeds of 35 or more reject an event as implausible.
+
+Without confirmed court alignment the script retains its earlier, conservative
+shoulder-relative method: overhead height/drop and arm-speed ratios can propose
+serve geometry votes, but groundstroke geometry alone does not vote. The JSON's
+`geometry_coordinates` states which method ran; court Y is never assumed for
+unaligned motion.
 
 ### 2. Find the racket and compare it with the 2D wrists
 
@@ -96,8 +139,10 @@ Images come only from `--higher_res_dir/<clip>.mp4`. GVHMR's frame metadata
 selects the same frame range as the 3D motion. Its cached player boxes select
 an expanded image crop around that player. The pretrained YOLO model marks the
 pixels belonging to each racket in this crop, keeping detections with a score
-of at least 0.35. It normally checks every third frame, plus the shot peaks and
-two frames on either side.
+of at least 0.35. It checks every third frame for general coverage, and **every
+frame within 0.6 seconds before/after each candidate peak**. Overlapping ranges
+are combined so no frame runs through the detector twice. This extra sampling
+also runs without `--verbose`; debug rendering does not change inference.
 
 The wrist positions and their reliability scores come from GVHMR's
 `vitpose_raw.pt`, rescaled to the original video's dimensions. For each wrist,
@@ -133,36 +178,44 @@ Only accepted visual frames inside the shot window count. Each frame's weight
 is its racket score multiplied by the lower wrist reliability score. One hand
 must have at least three accepted frames and at least 80% of the total weight.
 
-That shot then contributes:
+For court-aligned motion, visible holding is counted only if that arm also has
+a supported swing: the one-arm separation/direction checks above, forward speed
+of at least 4, horizontal span at least 0.8, and elbow change greater than -15
+degrees (or an overhead sequence). This is weaker than the geometry-only gate,
+so images can rescue a weaker but identifiable stroke. Walking with the racket,
+a transfer, or a fast downward celebration cannot vote from holding alone.
 
-- **1 vote** if the visible racket hand also has a 3D arm score of at least 2
-  and travel of at least 0.5 torso lengths. Groundstrokes additionally require
-  separated wrists for at least 60% of the window. The other arm may be faster;
-  that alone does not invalidate a visible racket hand.
-- **0.75 votes** if the visual hand choice passes but the 3D support does not.
-- **0.5 votes without a visual choice** only for a serve-like shot whose 3D
-  hand choice passes, whose arm-score ratio is at least 2.5, and whose wrists
-  are reliable in at least 70% of frames. Ordinary groundstroke movement alone
-  cannot establish handedness.
+That shot contributes:
 
-A strong serve-based choice that contradicts the visual hand, with no 3D
-support for that visual hand, is recorded as conflicting evidence.
+- **1 vote** from a supported visual stroke.
+- **0.75 votes** from a strong geometry-only overhead: the optional toss supports
+  it, or elbow opening is at least 35 degrees and descent at least 1 torso length.
+  A strong geometry-only groundstroke also receives 0.75 votes: forward velocity
+  at least 10, elbow opening at least 35 degrees, reach increase at least 0.2,
+  horizontal span at least 2, wrist separation at least 1.5 shoulder widths, and
+  velocity cosine at most 0.25. For at least 0.1 seconds consecutively around the
+  attack, the hitting wrist must retain at least 60% of its peak forward velocity
+  while the other wrist moves forward less than half as fast.
+- **0.5 votes** from another accepted geometry-only overhead or groundstroke.
+
+The faster off-hand does not override a visually supported racket arm. Opposing
+supported visual and geometric hand choices within a stroke cause a conflict.
+Low 2D wrist confidence prevents visual votes, but does **not** veto independently
+supported court-aligned geometry. Reconstructed 3D motion is still an estimate,
+so these geometric checks are not calibrated confidence probabilities.
 
 ### 4. Make the final video decision
 
-The script requires either one shot supported by both image and 3D evidence,
-or at least two shots that supply votes. At least **two thirds** of the vote
-weight must favor the same hand. A visual vote of 1 can outweigh an opposing
-geometry-only vote of 0.5.
+Require one supported visual stroke, one strong geometry-only overhead or groundstroke, or at
+least two separate accepted events supporting the winning hand. At least
+**two thirds** of total vote weight must favor that hand. Opposing supported
+visual stroke choices cause `unknown`; carrying observations do not. Geometry
+cannot overturn an opposing supported visual choice. Missing or insufficient
+evidence also produces `unknown`.
 
-Opposing image-based shot choices still cause `unknown`, as does the within-shot
-serve/image conflict described above. Geometry-only votes cannot overturn an
-image-based choice. Ties and missing or insufficient evidence also cause
-`unknown`. Agreement is a measure of consistency, not a measured probability
-that the label is correct.
-
-The TP CSV supplies frame alignment and stored ball coordinates. Ball positions
-and court homographies do **not** affect the handedness decision.
+The TP CSV supplies frame alignment and stored ball coordinates. Neither its
+ball positions nor its homography is read for handedness scoring. Court
+alignment already present in the corrected 3D motion **is** used.
 
 ## Reading metrics.png
 
@@ -171,7 +224,7 @@ selected motion, not seconds since the start of the original full video.
 Blue means the anatomical left hand and orange the right hand in the panels
 that compare hands. A tall spike alone does not establish handedness.
 
-Read the five panels from top to bottom:
+Read the panels from top to bottom (the final two appear for court-aligned motion):
 
 | Panel | Lines and dots | How to interpret it |
 | --- | --- | --- |
@@ -181,11 +234,22 @@ Read the five panels from top to bottom:
 | Proximity count / separation | Blue dots: how many wrists are near the associated racket. Faint continuous line: distance between the wrists in 3D, divided by torso length. | Dots at 1 indicate one nearby wrist; 2 is ambiguous; -1 means no unique usable association. Here blue dots are counts, **not left-hand votes**. The continuous line uses different units from the dots: it measures separation, not a hand count. |
 | Model scores | Blue/orange continuous lines: raw left/right wrist reliability. Green dots: associated racket detection score. Dashed gray line: wrist cutoff 0.5. | Both wrist lines must be at least 0.5 for a visual hand choice. Green dots show that a racket was associated, not that all hand checks passed. These scores are not measured probabilities of correctness. |
 
+For court-aligned motion there are two additional panels:
+
+- **Toward-net velocity:** blue/orange lines show signed wrist Y velocity relative
+  to the pelvis. Positive means toward the net, negative means withdrawing.
+  A fast rightward orange peak paired with a negative blue value can distinguish
+  a right-handed swing from the withdrawing left arm; line color, not screen
+  position, identifies the hand.
+- **Wrist above head:** zero is head height. An earlier rise of one arm followed
+  by the other arm's hitting sequence supports a serve. An overhead without that
+  earlier rise can still qualify as a smash.
+
 Vertical shaded bands show the proposed shot windows. A **blue band** supplied
 a left-hand vote; an **orange band** a right-hand vote; a **gray band** supplied
 no vote. Gray does not mean that no shot happened. Labels in the top panel show
 the movement guess and which evidence was used: `visual_and_geometry`,
-`visual`, `serve_geometry`, `none`, or `conflict`.
+`visual`, `serve_geometry`, `stroke_geometry`, `none`, or `conflict`.
 
 For a rejected gray window, first look for missing distance dots, then wrist
 scores below 0.5, then both wrists near the racket or too few usable frames.
@@ -198,14 +262,16 @@ have agreement 1.0 if it has too little total evidence to be accepted.
 Add `--verbose` to the command to write `handedness/debug.mp4`. It shows the
 entire selected frame range at the original playback speed, resized to at most
 960 pixels wide, encoded as H.264/YUV420p for VS Code and browser playback.
-A black panel at the top left shows the final decision,
-motion/source frame numbers, possible shot type, wrist proximity count, wrist
-reliability, distances, 3D scores, and the failed checks behind an ambiguous
-decision. Shot decisions use the complete shot window, so this is an offline
-explanation rather than a live prediction.
+A compact black panel at the top left shows the final hand, motion/source frame
+numbers, candidate stroke and its hand vote, and whether the racket is near one
+or both wrists. If the stroke supplies no vote, it adds one plain-language reason.
+Scores, thresholds, velocities, and phase measurements stay in `metrics.png`
+and `diagnostics.npz`. Shot decisions use the complete shot window, so this is
+an offline explanation rather than a live prediction.
 
-Blue marks the left shoulder/elbow/wrist, orange the right, and yellow outlines
-detected rackets. Ignored likely shadows are outlined in gray and labeled.
+Blue `L` marks the left wrist, orange `R` the right, and yellow outlines detected
+rackets. Ignored likely shadows have thin gray outlines. The video omits arm
+lines, the player box, and numerical labels to leave the action visible.
 All points come from the cached 2D pose; these are not
 reprojected 3D joints. Racket outlines appear only on frames actually checked
 by the detector. No old outline is carried onto a later unchecked frame.
@@ -219,7 +285,8 @@ are not available from the current calculations.
 ## Outputs
 
 - `handedness.json`: final `left`, `right`, or `unknown` decision, reason,
-  event scores/votes, thresholds, model version and input SHA-256 fingerprints.
+  event scores/votes, phase checks/rejection reasons, thresholds, model version
+  and input SHA-256 fingerprints. Schema version 2 adds court-phase diagnostics.
 - `diagnostics.npz`: full-rate 3D joints, normalized wrist trajectories/speeds,
   elbow angles, wrist separation, source-video keypoints/boxes, frame mappings, visual
   sampling/association results, mask distances and detection confidence.
@@ -237,6 +304,29 @@ polygon `i` uses vertices `[offsets[i]:offsets[i+1]]`, with motion-frame index i
 `racket_polygon_frame[i]` and score in `racket_candidate_confidence[i]`.
 `racket_candidate_shadow_rejected[i]` identifies a mask excluded as a likely
 shadow; its vertices are retained for inspection.
+
+Court-phase arrays include `wrists_pelvis`, `wrist_velocity_pelvis`,
+`wrist_height_above_head_torso`, `arm_reach_torso`,
+`wrist_separation_shoulders`, and `arm_velocity_cosine`. `event_attack_frames`,
+`event_toss_support`, `event_strong_overhead`, `event_strong_groundstroke`,
+`event_stroke_support`, and
+`event_phase_*` explain each event's geometric measurements. All frame numbers
+index the selected motion. JSON events also contain readable `geometry_rejections`.
+The `event_phase_extension_start_frame`, `event_phase_extension_peak_frame`, and
+`event_phase_reach_peak_frame` arrays identify the measured opening phase;
+`event_phase_elbow_recovery_degrees` records how far the arm has folded since
+that extension peak at the attack frame.
+
+A correct-looking hand line, racket-distance dot, or even one colored vote band
+does not guarantee a final label: ordinary geometry-only strokes still require
+repetition unless they meet all strong-stroke checks. Read the final title and
+event evidence alongside the per-frame measurements.
+
+`visual_track_id` links associated racket boxes across gaps of at most 0.2 seconds
+when their player-relative centers move at most 0.75 player heights. A hand change
+is allowed within a track. It is a lightweight continuity diagnostic, not a grip
+estimator, and does not add votes or fill missed detections. IDs are -1 on frames
+without a measured association.
 
 Run the CPU logic tests with:
 

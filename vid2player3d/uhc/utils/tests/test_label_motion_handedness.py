@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from vid2player3d.uhc.utils.label_motion_handedness import (
     mask_observation, motion_features, stroke_events, decide, resolve_inputs, shadow_candidates,
     debug_frame_status, debug_event_status, render_debug_video,
+    visual_sample_frames, racket_tracks, extension_phase,
 )
 
 
@@ -53,7 +54,7 @@ class HandednessTests(unittest.TestCase):
         self.assertEqual(result['handedness'], 'left')
         self.assertEqual(result['agreement'], 1.)
 
-    def test_batch_runner_uses_script_directory_and_skips_existing_outputs(self):
+    def test_batch_runner_skips_existing_outputs_from_its_working_directory(self):
         import os
         import shutil
         import subprocess
@@ -66,12 +67,181 @@ class HandednessTests(unittest.TestCase):
                 (output/name).write_bytes(b'nonempty')
             script = Path(__file__).resolve().parents[3]/'extraction_pipeline_label_handedness.sh'
             shutil.copyfile(script, root/script.name)
-            result = subprocess.run(['bash', str(root/script.name)], cwd='/tmp', env=os.environ,
+            (root/'logs').mkdir()
+            result = subprocess.run(['bash', str(root/script.name)], cwd=root, env=os.environ,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             log = (root/'logs/mylogs.txt').read_text()
             self.assertIn('already complete', log)
             self.assertEqual((root/'logs/pythonlogs.txt').read_text(), '')
+
+    @staticmethod
+    def phase_features(hand=1, overhead=False, toss=False):
+        """An accelerating outward swing, with the other wrist withdrawing."""
+        n, fps = 100, 30
+        frames = np.arange(n)
+        pulse = np.exp(-((frames-45)/4.)**2)
+        velocity = np.zeros((n, 2, 3))
+        velocity[:, hand, 1] = 15*pulse
+        velocity[:, 1-hand, 1] = -7*pulse
+        pelvis = np.cumsum(velocity, axis=0)/fps
+        pelvis[:, 0, 0] = -1
+        pelvis[:, 1, 0] = 1
+        step = 1/(1+np.exp(-(frames-43)))
+        elbow = np.full((n, 2), 90.)
+        elbow[:, hand] += 65*step
+        elbow[:, 1-hand] -= 25*step
+        reach = np.ones((n, 2))
+        reach[:, hand] += .5*step
+        head = np.full((n, 2), -1.)
+        if overhead:
+            head[:, hand] += 2.4*np.exp(-((frames-44)/5.)**2)
+        if toss:
+            head[:, 1-hand] += 2.4*np.exp(-((frames-30)/6.)**2)
+        return dict(court_aligned=np.array(True), wrist_speed_torso_s=np.linalg.norm(velocity, axis=-1),
+                    wrist_velocity_pelvis=velocity, wrists_pelvis=pelvis, wrists_torso=pelvis.copy(),
+                    wrist_height_above_head_torso=head, elbow_angle_degrees=elbow,
+                    arm_reach_torso=reach, wrist_separation_shoulders=np.full(n, 2.),
+                    wrist_separation_torso=np.full(n, 2.), arm_velocity_cosine=np.full(n, -1.))
+
+    def test_overhead_without_toss_can_decide_and_toss_only_adds_support(self):
+        for hand in (0, 1):
+            for toss in (False, True):
+                features = self.phase_features(hand, overhead=True, toss=toss)
+                events = stroke_events(features, 30)
+                arrays = dict(visual_hand=np.full(100, -1), racket_detection_confidence=np.full(100, np.nan))
+                # Missing 2D wrists must not veto independent 3D evidence.
+                result = decide(events, arrays, np.zeros((100, 17, 3)), 30)
+                self.assertEqual(result['handedness'], ['left', 'right'][hand])
+                accepted = [e for e in events if e['hand'] == hand]
+                self.assertTrue(any(e['strong_overhead'] for e in accepted))
+                self.assertEqual(any(e['toss_support'][hand] for e in accepted), toss)
+
+    def test_geometry_groundstrokes_need_separate_events_and_reject_carrying(self):
+        features = self.phase_features()
+        events = stroke_events(features, 30)
+        arrays = dict(visual_hand=np.full(100, -1), racket_detection_confidence=np.full(100, np.nan))
+        self.assertEqual(decide(copy.deepcopy(events), arrays, np.zeros((100, 17, 3)), 30)['handedness'], 'right')
+        # A weaker forward burst still needs repetition.
+        features['wrist_velocity_pelvis'] *= .6
+        features['wrist_speed_torso_s'] *= .6
+        features['wrists_pelvis'][..., 1] *= .6
+        features['wrists_torso'][..., 1] *= .6
+        events = stroke_events(features, 30)
+        self.assertEqual(decide(copy.deepcopy(events), arrays, np.zeros((100, 17, 3)), 30)['handedness'], 'unknown')
+        doubled = {key: np.concatenate([value, value], axis=0) if value.ndim else value
+                   for key, value in features.items()}
+        events = stroke_events(doubled, 30)
+        arrays = dict(visual_hand=np.full(200, -1), racket_detection_confidence=np.full(200, np.nan))
+        self.assertEqual(decide(events, arrays, np.zeros((200, 17, 3)), 30)['handedness'], 'right')
+        features['wrist_velocity_pelvis'][..., 1] = 0  # Fast arm motion, no forward swing.
+        events = stroke_events(features, 30)
+        arrays = dict(visual_hand=np.zeros(100), racket_detection_confidence=np.ones(100))
+        result = decide(events, arrays, np.ones((100, 17, 3)), 30)
+        self.assertEqual(result['handedness'], 'unknown')
+        self.assertTrue(all(e['vote_weight'] == 0 for e in events))
+
+    def test_court_twohanded_movement_does_not_choose_the_faster_hand(self):
+        features = self.phase_features()
+        features['wrist_separation_shoulders'][:] = .6
+        features['arm_velocity_cosine'][:] = .95
+        events = stroke_events(features, 30)
+        self.assertTrue(events)
+        self.assertTrue(all(e['hand'] == -1 for e in events))
+
+    def test_faster_withdrawing_arm_cannot_win_a_court_stroke(self):
+        features = self.phase_features()
+        features['wrist_velocity_pelvis'][:, 0, 1] *= 4
+        features['wrist_speed_torso_s'][:, 0] *= 4
+        features['wrists_pelvis'][:, 0, 1] *= 4
+        features['wrists_torso'][:, 0, 1] *= 4
+        events = stroke_events(features, 30)
+        arrays = dict(visual_hand=np.full(100, -1), racket_detection_confidence=np.full(100, np.nan))
+        result = decide(events, arrays, np.zeros((100, 17, 3)), 30)
+        self.assertEqual(result['handedness'], 'right')
+        self.assertTrue(all(e['hand'] != 0 for e in events))
+
+    def test_extension_can_finish_before_forward_speed_peaks(self):
+        features = self.phase_features()
+        frames = np.arange(100)
+        # The elbow/reach peak before the forward velocity peak at frame 45.
+        elbow = np.interp(frames, [0, 34, 39, 45, 50, 99], [100, 100, 165, 150, 90, 90])
+        reach = np.interp(frames, [0, 34, 38, 45, 50, 99], [1., 1., 1.4, 1.1, 1., 1.])
+        features['elbow_angle_degrees'][:, 1] = elbow
+        features['arm_reach_torso'][:, 1] = reach
+        events = stroke_events(features, 30)
+        event = next(e for e in events if e['hand'] == 1)
+        self.assertTrue(event['strong_groundstroke'])
+        metric = event['phase_metrics'][1]
+        self.assertLess(metric['extension_peak_frame'], event['attack_frames'][1])
+        self.assertGreater(metric['elbow_extension'], 35.)
+        self.assertGreater(metric['reach_change'], .2)
+        self.assertLess(metric['elbow_change_at_attack'], 0.)
+        self.assertLessEqual(metric['extension_start_frame'], metric['reach_peak_frame'])
+        self.assertLessEqual(metric['reach_peak_frame'], metric['extension_peak_frame'])
+
+    def test_past_extension_does_not_qualify_a_folded_recovery(self):
+        features = self.phase_features()
+        frames = np.arange(100)
+        features['elbow_angle_degrees'][:, 1] = np.interp(
+            frames, [0, 34, 40, 45, 99], [90, 90, 160, 110, 110])
+        features['arm_reach_torso'][:, 1] = np.interp(
+            frames, [0, 34, 40, 45, 99], [1., 1., 1.5, 1.1, 1.1])
+        events = stroke_events(features, 30)
+        self.assertTrue(all(e['hand'] == -1 for e in events))
+        self.assertTrue(any('arm already folded after extension phase' in reasons
+                            for e in events for reasons in e['geometry_rejections']))
+
+    def test_extension_measurements_respect_order_bounds_and_frame_rate(self):
+        for fps in (30, 60):
+            time = np.arange(2*fps)/fps
+            elbow = np.interp(time, [0, .6, .8, 1., 1.2, 2.], [100, 100, 160, 150, 90, 90])
+            reach = np.interp(time, [0, .6, .8, 1., 1.2, 2.], [1., 1., 1.4, 1.1, 1., 1.])
+            phase = extension_phase(elbow, reach, 0, fps, 2*fps, fps)
+            self.assertAlmostEqual(phase['elbow_extension'], 60.)
+            self.assertAlmostEqual(phase['reach_change'], .4)
+            self.assertAlmostEqual(phase['elbow_recovery_degrees'], 10.)
+            # A previous event's opening cannot leak across the event boundary.
+            bounded = extension_phase(elbow, reach, round(.9*fps), fps, 2*fps, fps)
+            self.assertAlmostEqual(bounded['elbow_extension'], 0.)
+        # A large earlier reach followed by extension is not an outward reach.
+        phase = extension_phase(np.array([90., 110., 130., 150.]),
+                                np.array([2., 1.8, 1.6, 1.4]), 0, 3, 4, 30)
+        self.assertEqual(phase['reach_change'], 0.)
+        rising = extension_phase(np.array([90., 100., 120., 150.]),
+                                 np.array([1., 1.1, 1.2, 1.4]), 0, 1, 4, 30)
+        self.assertEqual(rising['elbow_recovery_degrees'], 0.)
+
+    def test_dense_sampling_is_complete_unique_and_bounded(self):
+        frames = visual_sample_frames(100, [dict(peak=0), dict(peak=45), dict(peak=99)], 30, 3)
+        self.assertEqual(len(frames), len(set(frames)))
+        self.assertEqual(frames[0], 0)
+        self.assertEqual(frames[-1], 99)
+        self.assertTrue(set(range(27, 64)).issubset(frames))
+        self.assertTrue(set(range(0, 100, 3)).issubset(frames))
+
+    def test_fixed_court_features_retain_motion_from_turning_shoulders(self):
+        positions = np.zeros((90, 24, 3))
+        positions[:, 11, 2] = .5
+        for joint, x in [(15, -.2), (20, .2), (17, -.6), (22, .6)]:
+            positions[:, joint] = [x, 0, .6]
+        yaw = np.arange(90)/30
+        x = positions[..., 0].copy()
+        positions[..., 0] = x*np.cos(yaw[:, None])
+        positions[..., 1] = x*np.sin(yaw[:, None])
+        features = motion_features(positions, 30, court_aligned=True)
+        self.assertLess(features['wrist_speed_torso_s'].max(), .05)
+        self.assertGreater(np.linalg.norm(features['wrist_velocity_pelvis'], axis=-1).max(), 1.)
+
+    def test_racket_tracks_keep_handoffs_but_do_not_fill_missing_frames(self):
+        boxes = np.tile([0, 0, 100, 100], (12, 1))
+        masks = np.full((12, 4), np.nan)
+        masks[[0, 3, 6, 11]] = [[10, 10, 20, 20], [15, 10, 25, 20],
+                                [20, 10, 30, 20], [95, 95, 100, 100]]
+        ids = racket_tracks(dict(racket_box_video_pixels=masks), boxes, 30)
+        self.assertEqual(ids[0], ids[6])
+        self.assertNotEqual(ids[6], ids[11])
+        self.assertTrue((ids[[1, 2, 4, 5]] == -1).all())
 
     def test_mask_requires_unique_separated_hand_and_target(self):
         polygon = np.array([[0, 0], [10, 0], [10, 30], [0, 30]])
@@ -256,6 +426,7 @@ class HandednessTests(unittest.TestCase):
             self.assertTrue(ok)
             cap.release()
             self.assertGreater(first[:200, :650].std(), 5)  # Text on the black panel.
+            self.assertGreater(first[15:130, 470:630].mean(), 30)  # Panel leaves the court visible.
             yellow = lambda frame: ((frame[..., 0] < 100) & (frame[..., 1] > 220) & (frame[..., 2] > 220)).sum()
             self.assertGreater(yellow(first[420:480, 790:840]), 10)
             self.assertEqual(yellow(second[420:480, 790:840]), 0)

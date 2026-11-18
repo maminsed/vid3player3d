@@ -38,8 +38,8 @@ for DIR in "$INPUT_DIR"/*; do
         --tp_dir "$TP_ROOT_DIR" \
         --higher_res_dir "$HIGH_RES_DIR" \
         --device cuda:0 \
+        --verbose \
         >> "$LOG_DIR/pythonlogs.txt" 2>&1; then
-        # --verbose \
         echo "Ended FILE $FILE_NAME at $(date)" >> "$LOG_DIR/mylogs.txt"
         echo "$FILE_NAME" >> "$LOG_DIR/processed.txt"
 

@@ -37,6 +37,16 @@ THRESHOLDS = dict(wrist_confidence=.5, detector_confidence=.35,
                   min_arm_score_ratio=1.7, strong_serve_score_ratio=2.5,
                   min_reliable_wrist_fraction=.7, max_wrist_speed_torso_s=35.,
                   min_separation_torso=.65, min_separated_fraction=.6)
+THRESHOLDS.update(dense_radius_seconds=.6, forward_peak_torso_s=6.,
+                  strong_forward_torso_s=10., phase_lookback_seconds=.2,
+                  single_arm_separation_shoulders=1.2, max_arm_velocity_cosine=.5,
+                  min_extension_degrees=25., min_reach_change_torso=.1,
+                  overhead_above_head_torso=.25, overhead_drop_torso=.7,
+                  strong_stroke_extension_degrees=35., strong_stroke_reach_torso=.2,
+                  strong_stroke_horizontal_torso=2., strong_stroke_separation_shoulders=1.5,
+                  strong_stroke_max_cosine=.25, strong_stroke_duration_seconds=.1)
+THRESHOLDS.update(extension_search_seconds=.4, extension_after_attack_seconds=.067,
+                  max_extension_recovery_degrees=25.)
 
 
 class MotionRecord:
@@ -150,10 +160,12 @@ def resolve_inputs(args, count, fps, sequence):
                 pose=pose, boxes=boxes, width=width, height=height,
                 csv_path=csv_path, pose_path=pose_path, ball_csv_pixels=ball,
                 gvhmr_directory=directory, pose_to_video_scale=scale,
-                csv_local_frames=csv_local_frames)
+                csv_local_frames=csv_local_frames,
+                court_aligned=(metadata.get('xy_enabled') is True
+                               and metadata['coordinate_system'].get('y') == 'toward far baseline'))
 
 
-def motion_features(positions, fps):
+def motion_features(positions, fps, court_aligned=False):
     """Torso coordinates preserve anatomical left/right and remove body yaw."""
     smooth = gaussian_filter1d(positions, sigma=max(.5, fps * .04), axis=0, mode='nearest')
     torso = np.linalg.norm(smooth[:, 11] - smooth[:, 0], axis=-1)
@@ -175,10 +187,21 @@ def motion_features(positions, fps):
     b = smooth[:, WRISTS] - smooth[:, ELBOWS]
     elbow_angle = np.arccos(np.clip(np.sum(a*b, axis=-1) /
                                   np.maximum(np.linalg.norm(a, axis=-1)*np.linalg.norm(b, axis=-1), 1e-8), -1, 1))
+    pelvis = (smooth[:, WRISTS] - smooth[:, 0, None]) / scale
+    pelvis_velocity = np.gradient(pelvis, 1 / fps, axis=0)
+    wrist_velocity_cosine = np.sum(pelvis_velocity[:, 0]*pelvis_velocity[:, 1], axis=-1) / np.maximum(
+        np.linalg.norm(pelvis_velocity[:, 0], axis=-1)*np.linalg.norm(pelvis_velocity[:, 1], axis=-1), 1e-8)
+    shoulder_width = np.maximum(np.linalg.norm(smooth[:, 20]-smooth[:, 15], axis=-1), 1e-8)
     return dict(joints_xyz_m=positions, wrists_torso=local, wrist_speed_torso_s=speed,
                 wrist_vertical_speed_torso_s=velocity[..., 2],
                 wrist_separation_torso=wrist_separation,
-                elbow_angle_degrees=np.rad2deg(elbow_angle), torso_length_m=np.array(scale))
+                elbow_angle_degrees=np.rad2deg(elbow_angle), torso_length_m=np.array(scale),
+                court_aligned=np.array(court_aligned), wrists_pelvis=pelvis,
+                wrist_velocity_pelvis=pelvis_velocity,
+                wrist_height_above_head_torso=(smooth[:, WRISTS, 2]-smooth[:, 13, None, 2])/scale,
+                arm_reach_torso=np.linalg.norm(relative, axis=-1),
+                wrist_separation_shoulders=wrist_separation*scale/shoulder_width,
+                arm_velocity_cosine=wrist_velocity_cosine)
 
 
 def stroke_events(features, fps):
@@ -188,6 +211,8 @@ def stroke_events(features, fps):
     Groundstroke evidence requires a separated, predominantly single-arm swing.
     Tosses and two-handed backhands are intentionally difficult to accept alone.
     """
+    if bool(features.get('court_aligned', False)):
+        return court_stroke_events(features, fps)
     local, speed = features['wrists_torso'], features['wrist_speed_torso_s']
     separation = features['wrist_separation_torso']
     peaks, _ = find_peaks(speed.max(1), height=THRESHOLDS['min_speed_torso_s'],
@@ -229,6 +254,173 @@ def stroke_events(features, fps):
             previous['end'] = midpoint
             following['start'] = midpoint
     return events
+
+
+def extension_phase(elbow, reach, start, attack, end, fps):
+    """Largest ordered elbow opening near the attack, with reach from that phase.
+
+    Both measurements share a loading frame. Reach may peak before the elbow;
+    neither is required to peak at maximum forward wrist velocity.
+    """
+    lo = max(start, attack-round(THRESHOLDS['extension_search_seconds']*fps))
+    hi = min(end, attack+round(THRESHOLDS['extension_after_attack_seconds']*fps)+1)
+    loaded = lo
+    best_start, best_end, opening = lo, lo, 0.
+    for t in range(lo+1, hi):
+        gain = float(elbow[t]-elbow[loaded])
+        if gain > opening:
+            best_start, best_end, opening = loaded, t, gain
+        if t <= attack and elbow[t] < elbow[loaded]:
+            loaded = t
+    reach_peak = best_start+int(np.argmax(reach[best_start:best_end+1]))
+    return dict(elbow_extension=opening,
+                reach_change=float(reach[reach_peak]-reach[best_start]),
+                elbow_recovery_degrees=float(max(0., elbow[best_end]-elbow[attack])) if best_end <= attack else 0.,
+                extension_start_frame=int(best_start), extension_peak_frame=int(best_end),
+                reach_peak_frame=int(reach_peak))
+
+
+def court_stroke_events(features, fps):
+    """Score ordered arm phases in court axes; +Y is toward the net for this player.
+
+    A toss is supporting evidence, never a requirement for an overhead stroke.
+    Short, pelvis-relative trajectories retain shoulder turn but remove running.
+    """
+    speed = features['wrist_speed_torso_s']
+    velocity = features['wrist_velocity_pelvis']
+    forward = velocity[..., 1]
+    n = len(speed)
+    motion_peaks, _ = find_peaks(speed.max(1), height=2., prominence=1.,
+                                 distance=max(1, round(.6*fps)))
+    forward_peaks, _ = find_peaks(forward.max(1), height=THRESHOLDS['forward_peak_torso_s'],
+                                  prominence=3., distance=max(1, round(.45*fps)))
+    # Nearby arm peaks describe phases of one movement, not independent votes.
+    peaks = []
+    for peak in sorted(set(motion_peaks.tolist()+forward_peaks.tolist())):
+        if peaks and peak-peaks[-1] < round(.45*fps):
+            if forward[peak].max() > forward[peaks[-1]].max():
+                peaks[-1] = peak
+        else:
+            peaks.append(peak)
+    radius = round(THRESHOLDS['dense_radius_seconds']*fps)
+    events = []
+    for i, peak in enumerate(peaks):
+        lo, hi = max(0, peak-radius), min(n, peak+radius+1)
+        if i:
+            lo = max(lo, (peaks[i-1]+peak)//2)
+        if i+1 < len(peaks):
+            hi = min(hi, (peak+peaks[i+1])//2)
+        # All summaries use final, disjoint event bounds.
+        local = features['wrists_torso'][lo:hi]
+        excursion = np.linalg.norm(np.ptp(local, axis=0), axis=-1)
+        scores, support, overhead, toss, phase_frames, strong_ground = [], [], [], [], [], []
+        reasons, phase_metrics = [], []
+        for hand in range(2):
+            attack_lo, attack_hi = max(lo, peak-round(.2*fps)), min(hi, peak+round(.2*fps)+1)
+            attack = attack_lo+int(np.argmax(forward[attack_lo:attack_hi, hand]))
+            before = max(lo, attack-round(THRESHOLDS['phase_lookback_seconds']*fps))
+            after = min(hi, attack+round(.35*fps)+1)
+            phase_radius = max(1, round(.067*fps))
+            nearby = slice(max(lo, attack-phase_radius), min(hi, attack+phase_radius+1))
+            net_speed = float(forward[attack, hand])
+            other_speed = float(forward[attack, 1-hand])
+            endpoint_extension = float(features['elbow_angle_degrees'][attack, hand]
+                                       - features['elbow_angle_degrees'][before, hand])
+            phase = extension_phase(features['elbow_angle_degrees'][:, hand],
+                                    features['arm_reach_torso'][:, hand], lo, attack, hi, fps)
+            extension, reach = phase['elbow_extension'], phase['reach_change']
+            horizontal = float(np.linalg.norm(np.ptp(features['wrists_pelvis'][before:after, hand, :2], axis=0)))
+            separation = float(features['wrist_separation_shoulders'][attack])
+            cosine = float(np.mean(features['arm_velocity_cosine'][nearby]))
+            head = features['wrist_height_above_head_torso'][:, hand]
+            height = float(head[attack])
+            drop = float(head[attack]-np.min(head[attack:after]))
+            single = (separation >= THRESHOLDS['single_arm_separation_shoulders']
+                      and cosine < THRESHOLDS['max_arm_velocity_cosine']
+                      and other_speed < .5*max(net_speed, 0.))
+            retained_extension = phase['elbow_recovery_degrees'] <= THRESHOLDS['max_extension_recovery_degrees']
+            extending = (extension >= THRESHOLDS['min_extension_degrees']
+                         and reach >= THRESHOLDS['min_reach_change_torso'] and retained_extension)
+            sweeping = (net_speed >= THRESHOLDS['strong_forward_torso_s'] and horizontal >= 1.5
+                        and endpoint_extension > -15.)
+            overhead_hand = (height >= THRESHOLDS['overhead_above_head_torso']
+                             and drop >= THRESHOLDS['overhead_drop_torso']
+                             and extension >= 20. and retained_extension)
+            valid = (net_speed >= THRESHOLDS['forward_peak_torso_s'] and single
+                     and (extending or sweeping or overhead_hand)
+                     and speed[lo:hi].max() < THRESHOLDS['max_wrist_speed_torso_s'])
+            # Earlier raised opposite arm boosts an overhead, including a toss
+            # already raised at the clip boundary. It is not needed for a smash.
+            earlier_lo = max(0, attack-round(.9*fps))
+            earlier_hi = max(earlier_lo, attack-round(.1*fps))
+            earlier = features['wrist_height_above_head_torso'][earlier_lo:earlier_hi, 1-hand]
+            toss_bonus = bool(overhead_hand and len(earlier) and earlier.max() >= .4
+                              and features['wrist_height_above_head_torso'][attack, 1-hand] < earlier.max()-.5)
+            score = max(net_speed, 0.)*(1.+.5*np.clip(extension/60., 0., 1.))
+            score *= 1.25 if toss_bonus else 1.
+            sustained = (forward[nearby, hand] >= .6*max(net_speed, 0.)) & (
+                forward[nearby, 1-hand] < .5*forward[nearby, hand])
+            edges = np.diff(np.r_[False, sustained, False].astype(int))
+            support_frames = int((np.flatnonzero(edges == -1)-np.flatnonzero(edges == 1)).max(initial=0))
+            strong_ground.append(bool(valid and not overhead_hand
+                and retained_extension
+                and net_speed >= THRESHOLDS['strong_forward_torso_s']
+                and extension >= THRESHOLDS['strong_stroke_extension_degrees']
+                and reach >= THRESHOLDS['strong_stroke_reach_torso']
+                and horizontal >= THRESHOLDS['strong_stroke_horizontal_torso']
+                and separation >= THRESHOLDS['strong_stroke_separation_shoulders']
+                and cosine <= THRESHOLDS['strong_stroke_max_cosine']
+                and support_frames >= max(2, round(THRESHOLDS['strong_stroke_duration_seconds']*fps))))
+            scores.append(float(score) if valid else 0.)
+            # Visual support can rescue a weaker sweep, but not mere carrying.
+            support.append(bool(single and net_speed >= 4. and horizontal >= .8
+                                and (endpoint_extension > -15. or extending or overhead_hand)))
+            overhead.append(bool(overhead_hand)); toss.append(toss_bonus); phase_frames.append(attack)
+            failed = []
+            if net_speed < THRESHOLDS['forward_peak_torso_s']:
+                failed.append('weak forward swing')
+            if not single:
+                failed.append('wrists together / arms moving together / other arm also forward')
+            if not (extending or sweeping or overhead_hand):
+                failed.append('no extension or strong sweep phase')
+                if not retained_extension:
+                    failed.append('arm already folded after extension phase')
+            if speed[lo:hi].max() >= THRESHOLDS['max_wrist_speed_torso_s']:
+                failed.append('implausible reconstructed speed')
+            reasons.append(failed)
+            phase_metrics.append(dict(phase, forward_speed=net_speed, other_forward_speed=other_speed,
+                                      elbow_change_at_attack=endpoint_extension,
+                                      horizontal_excursion=horizontal, separation_shoulders=separation,
+                                      velocity_cosine=cosine, above_head=height, overhead_drop=drop,
+                                      forward_support_frames=support_frames))
+        winner = int(np.argmax(scores))
+        ratio = float(scores[winner]/max(scores[1-winner], .25))
+        hand = winner if scores[winner] > 0 and ratio >= THRESHOLDS['min_arm_score_ratio'] else -1
+        is_overhead = hand >= 0 and overhead[hand]
+        events.append(dict(start=int(lo), end=int(hi), peak=int(peak),
+                           kind='serve_like' if is_overhead else 'groundstroke_like',
+                           hand=hand, geometry_scores=scores, score_ratio=ratio,
+                           excursion=excursion.tolist(), overhead_height=np.max(local[..., 2], axis=0).tolist(),
+                           downward_excursion=np.ptp(local[..., 2], axis=0).tolist(),
+                           separated_fraction=float(np.mean(features['wrist_separation_torso'][lo:hi] > .65)),
+                           phase_geometry=True, stroke_support=support, overhead_hands=overhead,
+                           toss_support=toss, attack_frames=phase_frames, phase_metrics=phase_metrics,
+                           geometry_rejections=reasons,
+                           strong_groundstroke=bool(hand >= 0 and strong_ground[hand]),
+                           strong_overhead=bool(is_overhead and (toss[hand]
+                               or (phase_metrics[hand]['elbow_extension'] >= 35.
+                                   and phase_metrics[hand]['overhead_drop'] >= 1.)))))
+    return events
+
+
+def visual_sample_frames(count, events, fps, stride):
+    """Sparse coverage plus every previously unchecked frame near a candidate."""
+    selected = np.zeros(count, dtype=bool)
+    selected[::stride] = True
+    radius = round(THRESHOLDS['dense_radius_seconds']*fps)
+    for event in events:
+        selected[max(0, event['peak']-radius):min(count, event['peak']+radius+1)] = True
+    return np.flatnonzero(selected)
 
 
 def shadow_candidates(polygons, pose, height):
@@ -301,10 +493,7 @@ def visual_evidence(inputs, events, args):
     active = np.zeros(n, dtype=bool)
     for event in events:
         active[event['start']:event['end']] = True
-    samples = np.arange(0, n, args.sample_stride)
-    # Include the peak and adjacent frames even for short strokes.
-    extra = [max(0, min(n-1, e['peak']+offset)) for e in events for offset in (-2, 0, 2)]
-    samples = np.unique(np.r_[samples, extra]).astype(int)
+    samples = visual_sample_frames(n, events, float(inputs['source']['fps']), args.sample_stride)
     arrays = dict(visual_sampled=np.zeros(n, bool), visual_active=active,
                   racket_distances_player_height=np.full((n, 2), np.nan),
                   racket_detection_confidence=np.full(n, np.nan),
@@ -374,12 +563,85 @@ def visual_evidence(inputs, events, args):
                   racket_candidate_confidence=np.asarray(candidate_confidences, dtype=np.float32),
                   racket_candidate_shadow_rejected=np.asarray(candidate_shadow, dtype=bool),
                   racket_polygon_offsets=np.asarray(polygon_offsets, dtype=np.int64))
+    arrays['visual_track_id'] = racket_tracks(arrays, inputs['boxes'], float(inputs['source']['fps']))
     return arrays, dict(task=model.task, names=model.names,
                         ultralytics_version=__import__('ultralytics').__version__)
 
 
+def racket_tracks(arrays, boxes, fps):
+    """Link nearby measured masks in player-relative pixels, without inventing observations."""
+    ids = np.full(len(boxes), -1, dtype=np.int32)
+    last, track, previous = -1, -1, None
+    for t in np.flatnonzero(np.isfinite(arrays['racket_box_video_pixels'][:, 0])):
+        height = boxes[t, 3]-boxes[t, 1]
+        mask_box = arrays['racket_box_video_pixels'][t]
+        center = ((mask_box[:2]+mask_box[2:])/2-(boxes[t, :2]+boxes[t, 2:])/2)/height
+        if last < 0 or t-last > round(.2*fps) or np.linalg.norm(center-previous) > .75:
+            track += 1
+        ids[t] = track
+        last, previous = t, center
+    return ids
+
+
+def decide_phases(events, arrays, pose, fps):
+    """Vote from stroke phases, independently of whether the racket was detected."""
+    votes = np.zeros(2)
+    visual_hands = set()
+    conflict = False
+    visual_total = 0
+    for event in events:
+        lo, hi = event['start'], event['end']
+        labels = arrays['visual_hand'][lo:hi]
+        quality = np.nan_to_num(arrays['racket_detection_confidence'][lo:hi])*pose[lo:hi, [9, 10], 2].min(1)
+        counts = np.array([(labels == h).sum() for h in range(2)])
+        weights = np.array([quality[labels == h].sum() for h in range(2)])
+        visual_total += int(counts.sum())
+        visual = int(weights.argmax()) if weights.sum() else -1
+        agreement = float(weights.max()/weights.sum()) if weights.sum() else 0.
+        if visual >= 0 and (counts[visual] < THRESHOLDS['min_visual_samples']
+                            or agreement < THRESHOLDS['visual_agreement']):
+            visual = -1
+        # A track measures holding; only a corresponding stroke phase can vote.
+        visual_stroke = visual >= 0 and event['stroke_support'][visual]
+        geometry = event['hand']
+        supported = visual_stroke and (geometry == visual or geometry < 0)
+        hand, weight, evidence = -1, 0., 'none'
+        if visual_stroke and geometry >= 0 and visual != geometry:
+            conflict, evidence = True, 'conflict'
+        elif visual_stroke:
+            hand, weight = visual, 1. if supported else .75
+            evidence = 'visual_and_geometry' if supported else 'visual'
+            visual_hands.add(hand)
+        elif geometry >= 0:
+            hand, weight = geometry, .75 if event['strong_overhead'] or event['strong_groundstroke'] else .5
+            evidence = 'serve_geometry' if event['kind'] == 'serve_like' else 'stroke_geometry'
+        if hand >= 0:
+            votes[hand] += weight
+        event.update(visual_hand=visual, visual_sample_counts=counts.tolist(), visual_agreement=agreement,
+                     visual_is_stroke=bool(visual_stroke), geometry_corroborates_visual=bool(supported),
+                     wrist_reliable_fraction=float(np.mean(pose[lo:hi, [9, 10], 2].min(1) >= .5)),
+                     evidence=evidence, final_hand=hand, vote_weight=weight)
+    total = float(votes.sum())
+    winner = int(votes.argmax())
+    agreement = float(votes[winner]/total) if total else 0.
+    accepted = [e for e in events if e['final_hand'] == winner]
+    enough = (len(accepted) >= 2 or any(e['evidence'] == 'visual_and_geometry'
+              or ((e['strong_overhead'] or e['strong_groundstroke']) and e['hand'] == winner) for e in accepted))
+    if conflict or len(visual_hands) > 1 or (visual_hands and winner not in visual_hands):
+        label, reason = 'unknown', 'conflicting_evidence'
+    elif total and enough and agreement+1e-12 >= THRESHOLDS['geometry_agreement']:
+        label, reason = ['left', 'right'][winner], 'accepted'
+    else:
+        label, reason = 'unknown', 'insufficient_stroke_evidence'
+    return dict(handedness=label, reason=reason, agreement=agreement,
+                evidence_weights_left_right=votes.tolist(), accepted_events=int(sum(e['final_hand'] >= 0 for e in events)),
+                visual_observations_in_event_windows=visual_total, agreement_is_calibrated_probability=False)
+
+
 def decide(events, arrays, pose, fps):
     """Bound each stroke's contribution; never count correlated frames as trials."""
+    if events and all(e.get('phase_geometry', False) for e in events):
+        return decide_phases(events, arrays, pose, fps)
     votes = np.zeros(2)
     visual_total = 0
     visual_hands = set()
@@ -461,7 +723,8 @@ def plot_metrics(path, arrays, events, decision, fps):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     t = np.arange(len(arrays['joints_xyz_m'])) / fps
-    fig, axes = plt.subplots(5, 1, figsize=(14, 14), sharex=True, constrained_layout=True)
+    phase = bool(arrays.get('court_aligned', False))
+    fig, axes = plt.subplots(7 if phase else 5, 1, figsize=(14, 19 if phase else 14), sharex=True, constrained_layout=True)
     colors = ['tab:blue', 'tab:orange']
     for h, hand in enumerate(('Left', 'Right')):
         axes[0].plot(t, arrays['wrist_speed_torso_s'][:, h], color=colors[h], label=hand)
@@ -481,7 +744,15 @@ def plot_metrics(path, arrays, events, decision, fps):
     axes[4].scatter(t, arrays['racket_detection_confidence'], color='green', s=12, label='Associated racket confidence')
     axes[4].axhline(.5, color='gray', ls='--')
     axes[4].set_ylabel('Model scores\n(uncalibrated)')
-    axes[4].set_xlabel('Motion time (s); source frame indices are saved in diagnostics.npz')
+    if phase:
+        for h, hand in enumerate(('Left', 'Right')):
+            axes[5].plot(t, arrays['wrist_velocity_pelvis'][:, h, 1], color=colors[h], label=hand+' toward net')
+            axes[6].plot(t, arrays['wrist_height_above_head_torso'][:, h], color=colors[h], label=hand+' above head')
+        axes[5].axhline(0, color='gray', ls='--')
+        axes[6].axhline(0, color='gray', ls='--')
+        axes[5].set_ylabel('Toward net velocity\n(torso lengths/s)')
+        axes[6].set_ylabel('Wrist above head\n(torso lengths)')
+    axes[-1].set_xlabel('Motion time (s); source frame indices are saved in diagnostics.npz')
     for e in events:
         color = colors[e['final_hand']] if e['final_hand'] >= 0 else 'gray'
         for ax in axes:
@@ -552,6 +823,15 @@ def debug_event_status(event, arrays=None):
         return ['Rejected: visible racket hand conflicts with strong serve motion']
     if event['final_hand'] >= 0:
         return ['Shot vote: ' + ['left', 'right'][event['final_hand']] + ' / ' + event['evidence']]
+    if event.get('phase_geometry'):
+        reasons = []
+        for h, hand in enumerate(('L', 'R')):
+            reasons.extend(hand+': '+reason for reason in event['geometry_rejections'][h])
+        if event.get('visual_hand', -1) >= 0 and not event.get('visual_is_stroke'):
+            reasons.append('Visible racket holding has no supported swing phase')
+        if max(event['visual_sample_counts']) < THRESHOLDS['min_visual_samples']:
+            reasons.append('Too few accepted visual frames (need 3 for winner)')
+        return reasons or ['No decisive stroke evidence']
     reasons = []
     if event['hand'] < 0:
         winner = int(np.argmax(event['geometry_scores']))
@@ -576,6 +856,54 @@ def debug_event_status(event, arrays=None):
         if event['wrist_reliable_fraction'] < THRESHOLDS['min_reliable_wrist_fraction']:
             reasons.append(f"Reliable-wrist fraction {event['wrist_reliable_fraction']:.2f} < {THRESHOLDS['min_reliable_wrist_fraction']:.2f}")
     return reasons
+
+
+def debug_overlay_lines(t, source_frame, event, decision, arrays):
+    """A short human summary; numerical diagnostics stay in NPZ and metrics.png."""
+    names = ('left', 'right')
+    final = decision['handedness']
+    if final == 'unknown':
+        reason = {'conflicting_evidence': 'conflicting strokes',
+                  'insufficient_stroke_evidence': 'not enough clear strokes',
+                  'racket_not_detected': 'racket not found'}.get(decision['reason'], 'unclear')
+        final += ' - '+reason
+    lines = ['Final hand: '+final, f'Frame: {t} | source: {source_frame}']
+    if event is None:
+        lines.append('Stroke: none detected')
+    else:
+        kind = 'overhead candidate' if event['kind'] == 'serve_like' else 'groundstroke candidate'
+        hand = event['final_hand']
+        if hand >= 0:
+            evidence = 'video + motion' if event['evidence'] == 'visual_and_geometry' else (
+                'motion only' if event['evidence'] in ('serve_geometry', 'stroke_geometry') else 'video')
+            lines.append(f'Stroke: {kind}, {names[hand]} ({evidence})')
+        else:
+            lines.append('Stroke: '+kind+' - no vote')
+    if not arrays['visual_sampled'][t]:
+        racket = 'not checked on this frame'
+    elif arrays['racket_candidate_count'][t] == 0:
+        racket = 'not found'
+    elif arrays['visual_hand'][t] >= 0:
+        racket = names[int(arrays['visual_hand'][t])]+' wrist nearby'
+    elif arrays['nearby_hand_count'][t] == 2:
+        racket = 'both wrists nearby'
+    else:
+        racket = 'hand unclear'
+    lines.append('Racket: '+racket)
+    if event is not None and event['final_hand'] < 0:
+        rejected = event.get('geometry_rejections', [])
+        if event['evidence'] == 'conflict':
+            reason = 'Video and motion disagree'
+        elif event.get('visual_hand', -1) >= 0 and not event.get('visual_is_stroke', True):
+            reason = 'Holding the racket, no clear swing'
+        elif rejected and all(any('wrists together' in r for r in arm) for arm in rejected):
+            reason = 'No clear one-handed swing'
+        elif rejected and all('weak forward swing' in arm for arm in rejected):
+            reason = 'No strong forward swing'
+        else:
+            reason = 'Not enough clear stroke evidence'
+        lines.append('Why no vote: '+reason)
+    return lines
 
 
 def render_debug_video(path, arrays, events, decision, video_path, fps):
@@ -616,16 +944,11 @@ def render_debug_video(path, arrays, events, decision, video_path, fps):
                 raise ValueError('Debug frame mapping must be contiguous')
             image = cv2.resize(original, (width, height))
             pose = arrays['keypoints_video_pixels_confidence'][t]
-            for chain, color, hand in [([5, 7, 9], (255, 180, 50), 'L'),
-                                       ([6, 8, 10], (30, 160, 255), 'R')]:
-                points = np.rint(pose[chain, :2]*xy_scale).astype(np.int32)
-                cv2.polylines(image, [points], False, color, 2)
-                for point in points:
-                    cv2.circle(image, tuple(point), 3, color, -1)
-                cv2.putText(image, f'{hand} {pose[chain[-1], 2]:.2f}', tuple(points[-1]+[5, -5]),
+            for joint, color, hand in [(9, (255, 180, 50), 'L'), (10, (30, 160, 255), 'R')]:
+                point = np.rint(pose[joint, :2]*xy_scale).astype(np.int32)
+                cv2.circle(image, tuple(point), 3, color, -1)
+                cv2.putText(image, hand, tuple(point+[5, -5]),
                             cv2.FONT_HERSHEY_SIMPLEX, .4, color, 1, cv2.LINE_AA)
-            box = np.rint(arrays['player_box_video_pixels'][t]*np.tile(xy_scale, 2)).astype(int)
-            cv2.rectangle(image, tuple(box[:2]), tuple(box[2:]), (180, 180, 180), 1)
             for i in polygons_at.get(t, []):
                 lo, hi = arrays['racket_polygon_offsets'][i:i+2]
                 polygon = np.rint(arrays['racket_polygon_xy'][lo:hi]*xy_scale).astype(np.int32)
@@ -633,39 +956,18 @@ def render_debug_video(path, arrays, events, decision, video_path, fps):
                     continue
                 shadow = arrays.get('racket_candidate_shadow_rejected', np.zeros(len(arrays['racket_polygon_frame']), bool))[i]
                 color = (120, 120, 120) if shadow else (0, 255, 255)
-                cv2.polylines(image, [polygon], True, color, 2)
-                label = 'ignored shadow' if shadow else 'racket'
-                cv2.putText(image, f"{label} {arrays['racket_candidate_confidence'][i]:.2f}",
-                            tuple(polygon[0]), cv2.FONT_HERSHEY_SIMPLEX, .4, color, 1, cv2.LINE_AA)
+                cv2.polylines(image, [polygon], True, color, 1 if shadow else 2)
             event = events[event_at[t]] if event_at[t] >= 0 else None
-            count = int(arrays['nearby_hand_count'][t])
-            distances = arrays['racket_distances_player_height'][t]
-            hand = int(arrays['visual_hand'][t])
-            lines = [f"FINAL: {decision['handedness']} ({decision['reason']})",
-                     f'Motion frame {t} | source frame {source_frame} | {t/fps:.2f}s',
-                     'Shot: ' + (event['kind']+' (candidate)' if event else 'none'),
-                     f"Racket checked: {bool(arrays['visual_sampled'][t])} | detections: {int(arrays['racket_candidate_count'][t])}",
-                     f"Wrists near racket: {count if count >= 0 else 'unknown'} (not confirmed grips)",
-                     'Frame racket hand: ' + (['left', 'right'][hand] if hand >= 0 else 'unknown'),
-                     f"Wrist confidence L/R: {pose[9, 2]:.2f}/{pose[10, 2]:.2f}",
-                     'Racket distance L/R: ' + ('/'.join(f'{x:.2f}' for x in distances)
-                                               if np.isfinite(distances).all() else 'unavailable'),
-                     '3D wrist speed L/R: ' + '/'.join(f'{x:.2f}' for x in arrays['wrist_speed_torso_s'][t])]
-            if event:
-                lines += ['Shot 3D score L/R: ' + '/'.join(f'{x:.2f}' for x in event['geometry_scores']),
-                          f"Shot visual frames L/R: {event['visual_sample_counts']} | agreement: {event['visual_agreement']:.2f}"]
-            lines += ['Frame: '+reason for reason in debug_frame_status(t, arrays)]
-            lines += ['Shot: '+reason for reason in debug_event_status(event, arrays)]
-            lines += ['Blue=L, orange=R, yellow=racket. No masks carried to unchecked frames.']
-            panel_width = min(width, 650)
-            wrapped = [part for line in lines for part in textwrap.wrap(line, max(20, (panel_width-16)//7))]
-            panel_height = min(height, 14*len(wrapped)+14)
+            lines = debug_overlay_lines(t, source_frame, event, decision, arrays)
+            panel_width = min(width, 450)
+            wrapped = [part for line in lines for part in textwrap.wrap(line, max(12, (panel_width-16)//7))]
+            panel_height = min(height, 18*len(wrapped)+12)
             cv2.rectangle(image, (0, 0), (panel_width, panel_height), (0, 0, 0), -1)
             for row, line in enumerate(wrapped):
-                if 20+row*14 >= height:
+                if 20+row*18 >= height:
                     break
-                cv2.putText(image, line, (8, 17+row*14), cv2.FONT_HERSHEY_SIMPLEX,
-                            .37, (255, 255, 255), 1, cv2.LINE_AA)
+                cv2.putText(image, line, (8, 17+row*18), cv2.FONT_HERSHEY_SIMPLEX,
+                            .43, (255, 255, 255), 1, cv2.LINE_AA)
             writer.append_data(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
             t += 1
     finally:
@@ -697,7 +999,7 @@ def main(argv=None):
                      'Download yolov8x-seg.pt from the Ultralytics assets release; no training is needed.')
     positions, fps, sequence, motion_path = load_motion(args.video)
     inputs = resolve_inputs(args, len(positions), fps, sequence)
-    arrays = motion_features(positions, fps)
+    arrays = motion_features(positions, fps, court_aligned=inputs['court_aligned'])
     events = stroke_events(arrays, fps)
     print(f'{sequence}: {len(positions)} frames; {len(events)} stroke hypotheses; decoding only {inputs["video_path"]}', flush=True)
     visual, model_info = visual_evidence(inputs, events, args)
@@ -713,15 +1015,23 @@ def main(argv=None):
                   'separated_fraction', 'wrist_reliable_fraction', 'kind', 'evidence',
                   'geometry_corroborates_visual'):
         arrays['event_'+field] = np.asarray([e[field] for e in events])
+    if inputs['court_aligned']:
+        for field in ('stroke_support', 'overhead_hands', 'toss_support', 'attack_frames', 'strong_overhead', 'strong_groundstroke', 'visual_is_stroke'):
+            arrays['event_'+field] = np.asarray([e[field] for e in events])
+        for metric in ('forward_speed', 'other_forward_speed', 'elbow_extension', 'reach_change',
+                       'horizontal_excursion', 'separation_shoulders', 'velocity_cosine', 'above_head', 'overhead_drop', 'forward_support_frames',
+                       'elbow_change_at_attack', 'elbow_recovery_degrees', 'extension_start_frame', 'extension_peak_frame', 'reach_peak_frame'):
+            arrays['event_phase_'+metric] = np.asarray([[m[metric] for m in e['phase_metrics']] for e in events])
     out = args.out_dir or args.video / 'handedness'
     out.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out / 'diagnostics.npz', **arrays)
     plot_metrics(out / 'metrics.png', arrays, events, decision, fps)
-    report = dict(schema_version=1, sequence=sequence, **decision, fps=fps,
+    report = dict(schema_version=2, sequence=sequence, **decision, fps=fps,
                   label_semantics='Anatomical racket hand in reconstructed motion; not coordinate-system handedness',
                   method='Frozen YOLO instance segmentation + cached ViTPose + rule-based 3D stroke scoring; no training',
                   source=inputs['source'], high_res_video=str(inputs['video_path'].resolve()),
                   pose_to_video_scale=inputs['pose_to_video_scale'].tolist(), thresholds=THRESHOLDS,
+                  geometry_coordinates='pelvis-relative court axes + shoulder-relative torso axes' if inputs['court_aligned'] else 'legacy shoulder-relative torso axes (court alignment unavailable)',
                   events=events, models=model_info,
                   arguments={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                   summary={'sampled_frames': int(arrays['visual_sampled'].sum()),
