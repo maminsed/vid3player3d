@@ -99,6 +99,8 @@ class MotionLib():
         self.length_starts = lengths_shifted.cumsum(0)
 
     def merge_multiple_motion_libs(self, motion_lib_arr):
+        from .handedness import merge_metadata
+        handedness = merge_metadata([self] + list(motion_lib_arr))
         keys = ['gts', 'grs', 'lrs', 'grvs', 'gravs', 'dvs', '_motion_weights',
                 '_motion_lengths', '_motion_num_frames', '_motion_dt', '_motion_fps', '_motion_bodies', '_motion_body_idx', '_motion_body_scales', '_motion_min_verts_h', '_motion_seq_ids', '_motion_seq_names', '_motion_kp2d', '_motion_cam_proj']
         
@@ -113,6 +115,7 @@ class MotionLib():
                 arr = [self.__dict__[key]] + [mlib.__dict__[key] for mlib in motion_lib_arr]
                 self.__dict__[key] = torch.cat(arr, dim=0)
         
+        self._motion_handedness = handedness
         self.generate_length_starts()
         self._motion_weights = self._motion_weights / sum(self._motion_weights)
         self.motion_ids = torch.arange(len(self._motion_lengths), dtype=torch.long, device=self._device)

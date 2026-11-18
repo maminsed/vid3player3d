@@ -3,6 +3,8 @@ from vid2player.utils.pose import SMPLPose
 from vid2player.utils.common import concat
 from vid2player.utils.torch_transform import rotmat_to_rot6d
 
+from embodied_pose.utils.handedness import sequence_record, hand_selection, counts
+
 from torch.utils.data import Dataset
 import os
 import random
@@ -59,6 +61,14 @@ class Video3DPoseDataset(Dataset):
         self.valid_arr = np.load(
             os.path.join(opt.dataset_dir, 'valid.npy'))
 
+        selected_hands = hand_selection(opt.player_handness)
+        for video in self.manifest:
+            for side in ('fg', 'bg'):
+                for seq in video['sequences'].get(side, []):
+                    seq['handedness_metadata'] = sequence_record(seq)
+                    seq['handness'] = seq['handedness_metadata']['handedness']
+        available_hands = counts(seq['handedness_metadata'] for video in self.manifest
+                                 for side in ('fg', 'bg') for seq in video['sequences'].get(side, []))
         self.sequences = []
         self.selected_arr = np.zeros_like(self.valid_arr)
         if opt.predict_phase:
@@ -104,8 +114,8 @@ class Video3DPoseDataset(Dataset):
 
             num_videos += 1
             for seq in seqs_candidate:
-                if opt.player_handness is not None:
-                    if seq['handness'] not in opt.player_handness: continue
+                if selected_hands is not None:
+                    if seq['handness'] not in selected_hands: continue
                 else:
                     if video.get('is_orig') or seq['player'] is not None:
                         # These videos have player identity annotated
@@ -153,6 +163,8 @@ class Video3DPoseDataset(Dataset):
             for seq in self.sequences:
                 self.selected_arr[seq['base']:seq['base'] + seq['length']] = 1
 
+        self.handedness_counts = counts(seq['handedness_metadata'] for seq in self.sequences)
+        print('Handedness available: {}; selected: {}'.format(available_hands, self.handedness_counts))
         self.seq_weights = np.array(
             [seq['length'] for seq in self.sequences], dtype=float)
         self.seq_weights /= np.sum(self.seq_weights)

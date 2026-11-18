@@ -704,7 +704,10 @@ class ImitatorPlayer(common_player.CommonPlayer):
         export_dir = os.path.join("exports", self.config['name'])
         os.makedirs(export_dir, exist_ok=True)
 
+        from embodied_pose.utils.handedness import attach_metadata
+        hand_metadata = attach_metadata(motion_lib)[motion_id]
         output_data = {
+            'handedness_metadata': hand_metadata,
             'pose_aa': np.array(self.motion_export_data['pose_aa']),
             'trans_orig': np.array(self.motion_export_data['trans_orig']),
             'beta': betas,

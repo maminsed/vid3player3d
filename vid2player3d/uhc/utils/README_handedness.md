@@ -334,3 +334,44 @@ Run the CPU logic tests with:
 conda run -n gvhmr python -m unittest discover \
   -s vid2player3d/uhc/utils/tests -p 'test_label_motion_handedness.py'
 ```
+
+### Keeping labels through retargeting and training
+
+Converted XYZ and retargeted MotionLib folders use the same low-level loading
+path. Before merging library parts, the loader attaches one compact handedness
+record per motion. Embedded `_motion_handedness` records take precedence; older
+converted files read their existing `handedness/handedness.json` beside the
+library instead. The loader changes only its in-memory object, so labeling does
+not need to rewrite the motion file.
+
+Retargeting preserves those records in its saved MotionLib parts and writes a
+small `handedness.json` mapping sequence names to records. If the label reports
+live under another original motion root, pass
+`--handedness-root data/motion_lib_4` to `retarget_motion_lib.py`. Matching uses
+sequence names, including the producer's optional `0-` prefix, rather than player
+names inferred from match filenames.
+
+Each record contains `handedness` (`left`, `right`, or `unknown`), `status`
+(`detected`, `missing`, or `overridden`), `reason`, `agreement`, and `report_path`.
+Agreement is the detector's vote agreement, not a calibrated probability.
+The original report retains detailed events and frame diagnostics. A missing
+annotation becomes `unknown` with `status: missing`; a detector's inconclusive
+result remains `unknown` with `status: detected`.
+
+Low-level rollout exports store this record as `handedness_metadata` for the
+exported motion ID. Dataset conversion carries it into each manifest sequence,
+alongside the existing `handness` field used by the VAE. Conversion no longer
+assumes unlabelled clips are right-handed. An explicit YAML `handness` or
+converter `--handness` overrides the label (YAML takes precedence), marks the
+record `overridden`, and retains the original report reference.
+
+Only the VAE selects by hand. Set `player_handness` in its experiment options to
+`['right', 'unknown']`, `['left']`, or any other nonempty combination; `None`
+keeps all hands under the existing player-selection rules. Old manifests with
+no hand label load as missing unknowns. Available and selected counts are
+printed when loading, including how many annotations are missing.
+
+These labels describe the player's anatomical racket hand. They do not change
+coordinate-system handedness, retargeting assets, racket attachment, low-level
+sampling, model inputs, or losses. In particular, preserving a left-handed label
+does not change the current right-handed retargeting asset.

@@ -577,6 +577,9 @@ class HumanoidSMPLIM(HumanoidSMPL):
             print(f)
 
         motion_libs = [torch.load(f, map_location=device) for f in self.motion_lib_files]
+        from embodied_pose.utils.handedness import attach_metadata
+        for library, path in zip(motion_libs, self.motion_lib_files):
+            attach_metadata(library, path)
         self._motion_lib = motion_libs[0]
         if len(motion_libs) > 1:
             self._motion_lib.merge_multiple_motion_libs(motion_libs[1:])

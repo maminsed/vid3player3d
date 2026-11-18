@@ -105,6 +105,9 @@ class ExportMetricsTests(unittest.TestCase):
     def test_player_exports_two_files_and_matching_summary_rows(self):
         player = ImitatorPlayer.__new__(ImitatorPlayer)
         player.task = make_task()
+        from embodied_pose.utils.handedness import compact_record
+        player.task._motion_lib._motion_handedness = [
+            compact_record({'handedness': 'left'}), compact_record({'handedness': 'right'})]
         player.config = {'name': 'test_export'}
         player.args = SimpleNamespace(motion_id=-1)
         player.max_steps = 4
@@ -166,7 +169,9 @@ class ExportMetricsTests(unittest.TestCase):
                 for row in rows:
                     data = next(iter(joblib.load(output / row['export_file']).values()))
                     self.assertEqual(len(data['pose_aa']), int(row['frames_exported']))
-                    self.assertEqual(set(data), {'pose_aa', 'trans_orig', 'beta', 'gender', 'fps', 'reference_times', 'export_fps'})
+                    self.assertEqual(set(data), {'pose_aa', 'trans_orig', 'beta', 'gender', 'fps', 'reference_times', 'export_fps', 'handedness_metadata'})
+                    expected_hand = 'left' if row['export_file'] == 'fall.pk' else 'right'
+                    self.assertEqual(data['handedness_metadata']['handedness'], expected_hand)
                     np.testing.assert_allclose(data['reference_times'],
                                                np.arange(1, len(data['pose_aa']) + 1) * player.task.dt)
                     self.assertAlmostEqual(data['export_fps'], 1. / player.task.dt)

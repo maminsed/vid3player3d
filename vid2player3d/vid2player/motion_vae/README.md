@@ -624,3 +624,17 @@ predicted frames across all examples over each logging interval and includes
 DataLoader wait, transfers, and training; validation and checkpoint saving are
 excluded. It uses wall-clock timing without adding CUDA synchronization, so
 compare sustained intervals at the same batch size and sequence length.
+
+### Handedness selection
+
+`player_handness=None` retains the existing unrestricted hand behavior. To
+select combinations, set `player_handness=['right', 'unknown']` (or any nonempty
+combination of `left`, `right`, and `unknown`) in the experiment options. This
+uses the existing hand-selection branch; player-name selection behavior is
+unchanged. Handedness is metadata, not an additional model feature.
+
+Converted export manifests preserve the source label in `handness` and its
+compact provenance in `handedness_metadata`. Missing legacy annotations become
+unknown with a missing status, rather than defaulting to right. The loader
+prints available and selected counts. The converter's optional `--handness`
+argument is an explicit override; without it, exported labels are preserved.

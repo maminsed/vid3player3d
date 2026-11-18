@@ -21,6 +21,8 @@ if str(SMPL_VIS_ROOT) not in sys.path:
     sys.path.append(str(SMPL_VIS_ROOT))
 
 
+from embodied_pose.utils.handedness import sequence_record, counts
+
 SMPL_JOINT_NAMES = [
     "Pelvis", "L_Hip", "R_Hip", "Torso", "L_Knee", "R_Knee", "Spine",
     "L_Ankle", "R_Ankle", "Chest", "L_Toe", "R_Toe", "Neck", "L_Thorax",
@@ -66,7 +68,8 @@ def parse_args():
     parser.add_argument("--background", default="usopen")
     parser.add_argument("--manifest-gender", default="mens")
     parser.add_argument("--player", default="Federer")
-    parser.add_argument("--handness", default="right")
+    parser.add_argument("--handness", choices=["left", "right", "unknown"], default=None,
+                        help="Explicit override; otherwise preserve exported handedness.")
     parser.add_argument("--is-orig", action="store_true",
                         help="Mark manifest videos as original annotations. Leave unset for no-phase weak data.")
     parser.add_argument("--trim-start", type=int, default=0,
@@ -252,7 +255,8 @@ def sanitize_valid_frames(pose_aa, trans):
 def build_manifest_entry(name, seq_meta, base, length, beta, args, entry):
     side = entry.get("side") or args.side
     player = entry.get("player") or args.player
-    handness = entry.get("handness") or args.handness
+    hand_metadata = sequence_record(seq_meta, entry.get("handness") or args.handness)
+    handness = hand_metadata["handedness"]
     seq = {
         "base": int(base),
         "start": 0,
@@ -260,6 +264,7 @@ def build_manifest_entry(name, seq_meta, base, length, beta, args, entry):
         "beta": beta.astype(float).tolist(),
         "player": player,
         "handness": handness,
+        "handedness_metadata": hand_metadata,
         "source_export": seq_meta["source_export"],
         "source_key": seq_meta["source_key"],
         "fps": float(seq_meta.get("fps", 30.0)),
@@ -348,6 +353,7 @@ def main():
             seq_meta = {
                 "source_export": str(entry["file"]),
                 "source_key": seq_key,
+                "handedness_metadata": sequence_record(seq_data),
                 "fps": seq_data.get("fps", 30.0),
                 "frame_alignment": alignment,
             }
@@ -410,6 +416,8 @@ def main():
         np.save(out_dir / 'phase_mask.npy', np.concatenate(phase_mask_arr))
 
     summary = {
+        "handedness_counts": counts(seq["handedness_metadata"] for video in manifest
+                                     for side in ("fg", "bg") for seq in video["sequences"][side]),
         "num_sequences": len(manifest),
         "num_frames": int(len(valid_arr)),
         "num_valid_frames": int(valid_arr.sum()),

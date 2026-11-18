@@ -103,11 +103,24 @@ class RetargetTests(unittest.TestCase):
                               gender='neutral', body_scale=1., min_verts_h=0., pose_aa=np.zeros((n, 72)))
                 m = MotionLib({name: motion}, list(range(1, 24)), list(range(0, 70, 3)),
                               [3, 7, 18, 23], device='cpu', clean_up=True)
+                if part == 0:
+                    from embodied_pose.utils.handedness import compact_record
+                    m._motion_handedness = [compact_record({'handedness': 'left'})]
                 originals.append(m)
                 torch.save(m, source / f'mlib_part_{part:05d}.pth')
             main(['--input_dir', str(source), '--out_dir', str(output), '--device', 'cpu', '--batch-size', '4'])
             report = json.loads((output / 'diagnostics.json').read_text())
             self.assertEqual(len(report['sequences']), 2)
+            sidecar = json.loads((output / 'handedness.json').read_text())
+            self.assertEqual(sidecar['sequences']['clip_0']['handedness'], 'left')
+            self.assertEqual(sidecar['sequences']['clip_1']['status'], 'missing')
+            merged = torch.load(output / 'mlib_part_00000.pth', map_location='cpu')
+            other = torch.load(output / 'mlib_part_00001.pth', map_location='cpu')
+            other.__dict__.pop('_motion_handedness')  # Mixed legacy/current library merge.
+            merged.merge_multiple_motion_libs([other])
+            self.assertEqual(merged._motion_seq_names, ['clip_0', 'clip_1'])
+            self.assertEqual([r['handedness'] for r in merged._motion_handedness], ['left', 'unknown'])
+            self.assertEqual(merged._motion_handedness[1]['status'], 'missing')
             self.assertTrue((output / 'metrics.png').stat().st_size > 1000)
             self.assertTrue((output / 'args.yaml').exists())
             with np.load(output / 'diagnostics.npz') as diagnostics:

@@ -597,6 +597,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--input_dir', '--input-dir', type=Path, required=True)
     parser.add_argument('--out_dir', '--out-dir', type=Path, required=True)
+    parser.add_argument('--handedness-root', type=Path, help='Optional original motion root containing per-clip handedness reports')
     parser.add_argument('--cfg', choices=sorted(RETARGET_CONFIGS), default='djokovic_published_v1')
     parser.add_argument('--device', default='auto', help='auto (CUDA if available), cpu, cuda, or cuda:N')
     parser.add_argument('--batch-size', type=int, default=128, help='Maximum frames per FK/skinning batch')
@@ -651,6 +652,8 @@ def main(argv=None):
     timings = {'setup_s': perf_counter() - started, 'retarget_s': 0., 'video_s': 0.,
                'library_write_and_validation_s': 0.}
     manifest['timings'] = timings
+    from vid2player3d.embodied_pose.utils.handedness import attach_metadata, counts, sequence_name
+    hand_records = {}
     records, arrays, splits, names_seen = [], {}, {}, set()
     # Stage everything beside the output, so failures do not leave a usable-looking partial library.
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -664,6 +667,7 @@ def main(argv=None):
             settings['source_files'].append(fingerprint(Path(__file__).with_name('retarget_motion_video.py')))
         for part_index, path in enumerate(parts):
             m = torch.load(path, map_location='cpu')
+            handedness = attach_metadata(m, path, args.handedness_root)
             if m._num_dof != 69 or list(m._dof_body_ids) != list(range(1, 24)):
                 raise ValueError('Expected the original SMPL library with 69 joint DOFs')
             if list(m._dof_offsets) != list(range(0, 70, 3)):
@@ -684,7 +688,8 @@ def main(argv=None):
                     raise ValueError('Duplicate sequence name across library parts')
                 names_seen.add(record['name'])
                 prefix = f'seq_{len(records):05d}__'
-                record.update(array_prefix=prefix, output_part=path.name)
+                record.update(array_prefix=prefix, output_part=path.name, handedness_metadata=handedness[index])
+                hand_records[sequence_name(record['name'])] = handedness[index]
                 if video is not None:
                     phase_started = perf_counter()
                     record['video'] = video.add_sequence(m, index, motion, data, settings)
@@ -697,6 +702,7 @@ def main(argv=None):
             phase_started = perf_counter()
             result = MotionLib(motions, m._dof_body_ids, m._dof_offsets,
                                m._key_body_ids.cpu().tolist(), device='cpu', clean_up=True)
+            result._motion_handedness = handedness
             result._motion_weights = m._motion_weights.cpu().clone()
             result.retarget_metadata = {'cfg': args.cfg, 'grounded': False, 'source_sole_heights_preserved': True,
                                         'racket_dynamics': settings['racket_dynamics'],
@@ -711,6 +717,9 @@ def main(argv=None):
         source_splits = source / 'seq_name_splits.pkl'
         joblib.dump(joblib.load(source_splits) if source_splits.exists() else splits,
                     staging / 'seq_name_splits.pkl')
+        (staging / 'handedness.json').write_text(json.dumps(
+            {'schema_version': 1, 'sequences': hand_records}, indent=2) + '\n')
+        manifest['handedness_counts'] = counts(hand_records.values())
         np.savez_compressed(staging / 'diagnostics.npz', **arrays)
         report = {'schema_version': 1, 'definitions': METRIC_DEFINITIONS, 'body_names': BODY_NAMES,
                   'settings': settings, 'sequences': records, 'timings': timings}
@@ -742,6 +751,8 @@ def validate_saved(path, source, records):
         torch.testing.assert_close(getattr(result, key), getattr(source, key))
     if result._motion_seq_names != source._motion_seq_names:
         raise ValueError('Sequence identities changed')
+    if result._motion_handedness != source._motion_handedness:
+        raise ValueError('Handedness metadata changed during retargeting')
     for index, record in enumerate(records):
         start, count = int(result.length_starts[index]), int(result._motion_num_frames[index])
         local = result.lrs[start:start + count, 1:]
