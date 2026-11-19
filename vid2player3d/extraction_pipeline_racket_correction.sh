@@ -1,0 +1,44 @@
+#!/bin/bash
+LOG_DIR="./logs"
+INPUT_DIR="./data/motion_lib_4"
+OUTDIR="./data/motion_lib_racket_correction"
+
+echo "STARTED OPERATION $(date)" > "$LOG_DIR/mylogs.txt"
+: > "$LOG_DIR/pythonlogs.txt"
+count=0
+failed=0
+
+for DIR in "$INPUT_DIR"/*; do
+    if [ "$count" -ge 4 ]; then
+        break
+    fi
+    ((count++))
+    FILE_NAME="$(basename "$DIR")"
+
+    if [ -s "$OUTDIR/$FILE_NAME/report.json" ] && \
+       [ -s "$OUTDIR/$FILE_NAME/args.yml" ]; then
+        echo "$DIR already complete" >> "$LOG_DIR/mylogs.txt"
+        continue
+    fi
+
+    printf "\n\n==========\n" >> "$LOG_DIR/mylogs.txt"
+    printf "\n\n==========\n" >> "$LOG_DIR/pythonlogs.txt"
+    echo "Started FILE_NAME $FILE_NAME at $(date)" >> "$LOG_DIR/mylogs.txt"
+
+    if PYTHONPATH=..:. python -u \
+        uhc/utils/correct_racket_motion.py \
+        --video "$DIR" \
+        --out-dir "$OUTDIR" \
+        --cfg fixed_semi_western \
+        --device cuda:0 \
+        --verbose \
+        >> "$LOG_DIR/pythonlogs.txt" 2>&1; then
+        echo "Ended FILE $FILE_NAME at $(date)" >> "$LOG_DIR/mylogs.txt"
+        echo "$FILE_NAME" >> "$LOG_DIR/processed.txt"
+    else
+        ((failed++))
+        echo "Failed FILE $FILE_NAME at $(date)" >> "$LOG_DIR/mylogs.txt"
+    fi
+done
+echo "Finished after $count clips ($failed failed) at $(date)" >> "$LOG_DIR/mylogs.txt"
+[ "$failed" -eq 0 ]
