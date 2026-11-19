@@ -1,4 +1,4 @@
-"""Conservative racket-aware arm IK, independent of MotionLib serialization.
+"""Selective racket-aware motion correction, independent of MotionLib serialization.
 
 Coordinates are meters, seconds, Z-up; local quaternions are XYZW. No image
 models, simulator, or training code is imported by this module.
@@ -8,8 +8,6 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from scipy.interpolate import CubicSpline
-from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 
 from embodied_pose.utils.imitation_asset import BODY_NAMES, BODY_PARENTS
@@ -21,39 +19,31 @@ PROJECT = Path(__file__).resolve().parents[2]
 
 @dataclass(frozen=True)
 class CorrectionSettings:
-    wrist_displacement_m: float = .02
-    contact_head_displacement_m: float = .03
-    head_displacement_m: float = .05
-    shoulder_correction_deg: float = 15.
-    forearm_correction_deg: float = 90.
-    wrist_correction_deg: float = 45.
-    elbow_opening_change_deg: float = 10.
-    correction_speed_deg_s: float = 600.
-    correction_acceleration_deg_s2: float = 6000.
-    groundstroke_cone_deg: float = 45.
+    head_displacement_m: float = .10
+    forearm_correction_deg: float = 45.
+    roll_step_deg: float = 5.
+    target_angle_deg: float = 25.
+    event_confidence: float = .6
+    smoothing_s: float = .08
+    roll_taper_s: float = .20
+    groundstroke_cone_deg: float = 25.
     overhead_cone_deg: float = 60.
     preparation_s: float = .30
     recovery_s: float = .20
     support_hand_distance_m: float = .18
     support_hand_change_m: float = .01
     penetration_tolerance_m: float = .001
-    window_frames: int = 18
-    overlap_frames: int = 6
-    knot_spacing_frames: int = 3
-    max_iterations: int = 100
-    constraint_tolerance: float = 2e-5
+    correction_speed_deg_s: float = 600.
+    correction_acceleration_deg_s2: float = 6000.
 
     def __post_init__(self):
         for name, value in asdict(self).items():
             if not np.isfinite(value) or value <= 0:
                 raise ValueError(f'{name} must be finite and positive')
-        for name in ('window_frames', 'overlap_frames', 'knot_spacing_frames', 'max_iterations'):
-            if isinstance(getattr(self, name), bool) or not isinstance(getattr(self, name), int):
-                raise ValueError(f'{name} must be an integer')
-        if self.window_frames < 5 or self.overlap_frames >= self.window_frames:
-            raise ValueError('Require window_frames >= 5 and overlap_frames < window_frames')
-        if max(self.groundstroke_cone_deg, self.overhead_cone_deg) >= 90:
-            raise ValueError('Orientation cones must be smaller than 90 degrees')
+        if (self.event_confidence > 1 or self.target_angle_deg >= 90
+                or max(self.groundstroke_cone_deg, self.overhead_cone_deg) >= 90
+                or self.roll_step_deg > self.forearm_correction_deg):
+            raise ValueError('Invalid confidence, angle, or roll step')
 
 
 @dataclass
@@ -218,173 +208,25 @@ def attack_envelope(sequence, profile, settings, net_direction):
     return weight, np.radians(cone), support, events
 
 
-def _torch_functions(torch):
-    def mul(a, b):
-        av, bv = a[..., :3], b[..., :3]
-        return torch.cat((a[..., 3:] * bv + b[..., 3:] * av + torch.cross(av, bv, dim=-1),
-                          a[..., 3:] * b[..., 3:] - (av * bv).sum(-1, keepdim=True)), -1)
-
-    def inverse(q):
-        return torch.cat((-q[..., :3], q[..., 3:]), -1)
-
-    def rotate(q, v):
-        v = torch.broadcast_to(v, q.shape[:-1] + (3,))
-        uv = torch.cross(q[..., :3], v, dim=-1)
-        return v + 2 * (q[..., 3:] * uv + torch.cross(q[..., :3], uv, dim=-1))
-
-    def exp(x):
-        angle = torch.linalg.vector_norm(x, dim=-1, keepdim=True)
-        return torch.cat((.5 * torch.sinc(angle / (2 * np.pi)) * x, torch.cos(angle / 2)), -1)
-
-    def log(q):
-        q = torch.where(q[..., 3:] < 0, -q, q)
-        sine = torch.linalg.vector_norm(q[..., :3], dim=-1, keepdim=True)
-        scale = 2 * torch.atan2(sine, q[..., 3:]) / sine.clamp_min(1e-12)
-        return q[..., :3] * torch.where(sine < 1e-7, 2 + sine.square() / 3, scale)
-    return mul, inverse, rotate, exp, log
-
-
-class ArmProblem:
-    """One source sequence; evaluate small window solves with explicit Jacobians."""
-    def __init__(self, sequence, profile, settings, weight, cone, support, net_direction, device):
-        import torch
-        self.torch, self.device = torch, device
-        self.sequence, self.profile, self.settings = sequence, profile, settings
-        self.ids = [sequence.joint_names.index(name) for name in profile.joints]
-        sh, el, wr = self.ids
-        if sequence.parents[el] != sh or sequence.parents[wr] != el:
-            raise ValueError('Expected a direct shoulder/elbow/wrist chain')
-        self.mul, self.inv, self.rotate, self.exp, self.log = _torch_functions(torch)
-        self.tensor = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float64, device=device)
-        pos, world = sequence.geometry()
-        global_q = Rotation.from_matrix(world.reshape(-1, 3, 3)).as_quat().reshape(-1, len(sequence.parents), 4)
-        self.source_pos = pos
-        self.local = self.tensor(sequence.local_xyzw[:, self.ids])
-        self.parent = self.tensor(global_q[:, sequence.parents[sh]])
-        self.shoulder = self.tensor(pos[:, sh])
-        self.offsets = self.tensor(sequence.offsets[self.ids[1:]])
-        self.head_offset, self.normal, self.shaft = [self.tensor(v) for v in
-                                                    (profile.head_offset, profile.normal, profile.shaft)]
-        self.net = self.tensor(net_direction)
-        self.weight, self.cone, self.support = [self.tensor(v) for v in (weight, cone, support)]
-        self.lower, self.upper = self.tensor(profile.lower), self.tensor(profile.upper)
-        self.caps = self.tensor(np.radians([settings.shoulder_correction_deg,
-                                           settings.forearm_correction_deg, settings.wrist_correction_deg]))
-        other = sequence.joint_names.index(('R' if profile.hand == 'left' else 'L') + '_Wrist')
-        self.other = self.tensor(pos[:, other])
-        self.torso_a = self.tensor(pos[:, sequence.joint_names.index('Pelvis')])
-        self.torso_b = self.tensor(pos[:, sequence.joint_names.index('Chest')])
-        left = sequence.joint_names.index('L_Shoulder')
-        right = sequence.joint_names.index('R_Shoulder')
-        self.torso_radius = float(np.median(np.linalg.norm(pos[:, left] - pos[:, right], axis=1))) * .32
-        self.head_body = self.tensor(pos[:, sequence.joint_names.index('Head')])
-        self.rim = self.tensor(self.rim_points(profile))
-        self.base = self.geometry(self.tensor(np.zeros((len(pos), 3, 3))), np.arange(len(pos)))
-        # Pick the closest face branch deterministically, including a perfectly
-        # edge-on source where abs(dot)'s gradient would otherwise be zero.
-        self.face_sign = self.torch.where((self.base[4]*self.net).sum(-1) >= 0, 1., -1.)
-        self.base_opening = self.opening(*self.base[:2])
-        self.base_clearance = self.clearance(self.base, np.arange(len(pos))).detach()
-        self.base_support = self.other - (self.base[1] + self.rotate(self.base[2], self.tensor(profile.shaft * .10)))
-
-    @staticmethod
-    def rim_points(profile):
-        u = profile.shaft
-        v = np.cross(profile.normal, u)
-        theta = np.linspace(0, 2*np.pi, 12, endpoint=False)
-        rim = profile.head_offset + profile.radius * (np.cos(theta)[:, None]*u + np.sin(theta)[:, None]*v)
-        handle = np.linspace(0, 1, 5)[:, None] * profile.head_offset
-        disk = np.concatenate((rim, profile.head_offset[None]))
-        return np.concatenate((disk + profile.normal*profile.half_thickness,
-                               disk - profile.normal*profile.half_thickness, handle))
-
-    def geometry(self, delta, frames):
-        q = self.mul(self.exp(delta), self.local[frames])
-        shoulder_q = self.mul(self.parent[frames], q[:, 0])
-        elbow = self.shoulder[frames] + self.rotate(shoulder_q, self.offsets[0])
-        elbow_q = self.mul(shoulder_q, q[:, 1])
-        wrist = elbow + self.rotate(elbow_q, self.offsets[1])
-        wrist_q = self.mul(elbow_q, q[:, 2])
-        head = wrist + self.rotate(wrist_q, self.head_offset)
-        normal = self.rotate(wrist_q, self.normal)
-        return elbow, wrist, wrist_q, head, normal, q
-
-    def opening(self, elbow, wrist):
-        # atan2 form stays stable near a straight elbow.
-        a, b = self.shoulder - elbow, wrist - elbow
-        return self.torch.atan2(self.torch.linalg.vector_norm(self.torch.cross(a, b, dim=-1), dim=-1),
-                                (a*b).sum(-1))
-
-    def clearance(self, geometry, frames):
-        torch = self.torch
-        elbow, wrist, q, head = geometry[:4]
-        points = wrist[:, None] + self.rotate(q[:, None].expand(-1, len(self.rim), -1), self.rim)
-        # Also check the moving forearm and hand-side endpoint against torso/head.
-        arm = elbow[:, None] + (wrist-elbow)[:, None] * self.tensor([.25, .5, .75, 1])[None, :, None]
-        upper_arm = self.shoulder[frames, None] + (elbow-self.shoulder[frames])[:, None] * self.tensor([.25, .5, .75, 1])[None, :, None]
-        points = torch.cat((points, arm, upper_arm), dim=1)
-        a, b = self.torso_a[frames, None], self.torso_b[frames, None]
-        direction = b-a
-        t = ((points-a)*direction).sum(-1) / direction.square().sum(-1).clamp_min(1e-12)
-        nearest = a + t.clamp(0, 1)[..., None]*direction
-        torso = torch.linalg.vector_norm(points-nearest, dim=-1) - self.torso_radius - .015
-        head_gap = torch.linalg.vector_norm(points-self.head_body[frames, None], dim=-1) - .11 - .015
-        return torch.cat((points[..., 2]-.015, torso, head_gap), dim=1)
-
-    def values(self, delta, frames, full_delta=None):
-        torch, s = self.torch, self.settings
-        geometry = self.geometry(delta, frames)
-        elbow, wrist, q, head, normal, local = geometry
-        base = tuple(v[frames] for v in self.base)
-        wrist_shift = torch.linalg.vector_norm(wrist-base[1], dim=-1)
-        head_shift = torch.linalg.vector_norm(head-base[3], dim=-1)
-        opening = self.opening(elbow, wrist) if len(frames) == len(self.shoulder) else self._window_opening(elbow, wrist, frames)
-        pose = self.log(local)
-        head_budget = torch.where(self.weight[frames] > .5, s.contact_head_displacement_m, s.head_displacement_m)
-        norm = torch.linalg.vector_norm(delta, dim=-1)
-        # Same event face branch is retained by minimizing rotation change; the
-        # objective itself is invariant under swapping the two string-bed faces.
-        dot = (normal*self.net).sum(-1)*self.face_sign[frames]
-        error = torch.relu(torch.cos(self.cone[frames])-dot)
-        objective = (self.weight[frames]*error.square()*30).mean()
-        objective = objective + .015*((delta/self.caps[:, None]).square()).mean()
-        objective = objective + .03*(wrist_shift/s.wrist_displacement_m).square().mean()
-        objective = objective + .01*(head_shift/head_budget).square().mean()
-        constraints = [(torch.minimum(pose-self.lower, self.upper-pose).amin(-1)/np.pi).reshape(-1),
-                       (1-norm/self.caps).reshape(-1), 1-wrist_shift/s.wrist_displacement_m,
-                       1-head_shift/head_budget,
-                       1-(opening-self.base_opening[frames]).abs()/np.radians(s.elbow_opening_change_deg)]
-        # Preserve the sign of the elbow bending plane (except a singular source).
-        src_a = self.shoulder[frames]-base[0]
-        src_b = base[1]-base[0]
-        source_bend = torch.cross(src_a, src_b, dim=-1)
-        bend = torch.cross(self.shoulder[frames]-elbow, wrist-elbow, dim=-1)
-        constraints.append((bend*source_bend).sum(-1) / source_bend.square().sum(-1).clamp_min(1e-10))
-        clearance = self.clearance(geometry, frames)
-        threshold = self.base_clearance[frames].clamp_max(0) - s.penetration_tolerance_m
-        # The minimum retains EVERY sampled collision inequality while keeping
-        # the dense SLSQP Jacobian small (ground, torso, and head per frame).
-        constraints.append(((clearance-threshold).reshape(len(frames), 3, -1).amin(-1)/.1).reshape(-1))
-        anchor = wrist + self.rotate(q, self.tensor(self.profile.shaft*.10))
-        support_shift = torch.linalg.vector_norm((self.other[frames]-anchor)-self.base_support[frames], dim=-1)
-        constraints.append(torch.where(self.support[frames] > 0, 1-support_shift/s.support_hand_change_m,
-                                        torch.ones_like(support_shift)))
-        if full_delta is not None:
-            correction_q = self.exp(full_delta)
-            velocity = self.log(self.mul(self.inv(correction_q[:-1]), correction_q[1:])) * self.sequence.fps
-            acceleration = (velocity[1:]-velocity[:-1]) * self.sequence.fps
-            speed_cap = np.radians(s.correction_speed_deg_s)
-            acc_cap = np.radians(s.correction_acceleration_deg_s2)
-            constraints.extend([(1-torch.linalg.vector_norm(velocity, dim=-1)/speed_cap).reshape(-1),
-                                (1-torch.linalg.vector_norm(acceleration, dim=-1)/acc_cap).reshape(-1)])
-            objective = objective + .025*(velocity/speed_cap).square().mean()
-            if len(acceleration):
-                objective = objective + .025*(acceleration/acc_cap).square().mean()
-        return objective, torch.cat([v.reshape(-1) for v in constraints])
-
-    def _window_opening(self, elbow, wrist, frames):
-        a, b = self.shoulder[frames]-elbow, wrist-elbow
-        return self.torch.atan2(self.torch.linalg.vector_norm(self.torch.cross(a, b, dim=-1), dim=-1), (a*b).sum(-1))
+def racket_clearance(sequence, profile, positions, wrist_world, wrist_id):
+    """Cheap sampled racket clearance against ground, torso and head."""
+    u, v = profile.shaft, np.cross(profile.normal, profile.shaft)
+    theta = np.linspace(0, 2*np.pi, 12, endpoint=False)
+    rim = profile.head_offset + profile.radius*(np.cos(theta)[:, None]*u + np.sin(theta)[:, None]*v)
+    disk = np.concatenate((rim, profile.head_offset[None]))
+    samples = np.concatenate((disk + profile.normal*profile.half_thickness,
+                              disk - profile.normal*profile.half_thickness,
+                              np.linspace(0, 1, 5)[:, None]*profile.head_offset))
+    points = positions[:, wrist_id, None] + np.einsum('tij,kj->tki', wrist_world, samples)
+    idx = sequence.joint_names.index
+    a, b = positions[:, 0, None], positions[:, idx('Chest'), None]
+    direction = b-a
+    t = np.sum((points-a)*direction, axis=-1)/np.maximum(np.sum(direction*direction, axis=-1), 1e-12)
+    nearest = a + np.clip(t, 0, 1)[..., None]*direction
+    radius = np.median(np.linalg.norm(positions[:, idx('L_Shoulder')]-positions[:, idx('R_Shoulder')], axis=-1))*.32
+    return np.stack((points[..., 2]-.015,
+                     np.linalg.norm(points-nearest, axis=-1)-radius-.015,
+                     np.linalg.norm(points-positions[:, idx('Head'), None], axis=-1)-.125), axis=-1)
 
 
 def correction_metrics(sequence, profile, original, corrected, weight, cone):
@@ -413,144 +255,139 @@ def correction_metrics(sequence, profile, original, corrected, weight, cone):
 
 
 def correct_sequence(sequence, profile, settings=None, device='cpu', progress=None):
-    """Return new local quaternions, cached solves, metrics, and an honest report.
+    """Repair wrists, then accept small, coherent net-facing roll augmentations.
 
-    Windows are committed only when every constraint passes. A final independent
-    whole-sequence check rejects connected edited intervals that fail after
-    stitching. Unchanged infeasible source poses remain explicitly reported.
+    NumPy/SciPy only; device is retained for CLI compatibility and rendering.
+    Alignment rejection never reverts the independent wrist repair.
     """
-    import torch
+    from scipy.ndimage import gaussian_filter1d
+    from time import perf_counter
+    started = perf_counter()
     s = settings or CorrectionSettings()
     sequence.validate()
-    torch.set_num_threads(min(torch.get_num_threads(), 4))
-    pos, _ = sequence.geometry()
+    pos, world = sequence.geometry()
     if np.any(abs(pos[:, 0, 1]) < .5) or np.min(pos[:, 0, 1])*np.max(pos[:, 0, 1]) < 0:
         raise ValueError('Player side is ambiguous or crosses the net')
     net = np.array([0., 1. if np.median(pos[:, 0, 1]) < 0 else -1., 0.])
     weight, cone, support, events = attack_envelope(sequence, profile, s, net)
-    problem = ArmProblem(sequence, profile, s, weight, cone, support, net, device)
+    ids = [sequence.joint_names.index(name) for name in profile.joints]
+    sh, el, wr = ids
     n = len(pos)
-    delta = np.zeros((n, 3, 3))
-    candidate = delta.copy()
-    candidate_contexts = []
-    windows = []
-    ids = problem.ids
-    aa = Rotation.from_quat(sequence.local_xyzw[:, ids].reshape(-1, 4)).as_rotvec().reshape(n, 3, 3)
-    violation = np.maximum(np.maximum(profile.lower-aa, aa-profile.upper), 0).max(axis=(1, 2))
-    stride = s.window_frames-s.overlap_frames
-    starts = list(range(0, max(1, n-s.window_frames+1), stride))
-    if starts[-1] != max(0, n-s.window_frames):
-        starts.append(max(0, n-s.window_frames))
-    for begin in starts:
-        end = min(n, begin+s.window_frames)
-        frames = np.arange(begin, end)
-        if not np.any(weight[frames] > .01) and not np.any(violation[frames] > 1e-6):
-            continue
-        # Cubic correction curves reduce variables and have smooth derivatives;
-        # constraints are still checked on every actual motion frame.
-        knots = np.unique(np.r_[np.arange(0, len(frames), s.knot_spacing_frames), len(frames)-1])
-        basis = problem.tensor(CubicSpline(knots, np.eye(len(knots)), axis=0, bc_type='natural')(np.arange(len(frames))))
-        # Include two fixed neighbor frames for boundary rate/acceleration checks.
-        left, right = max(0, begin-2), min(n, end+2)
-        history_left = problem.tensor(delta[left:begin])
-        history_right = problem.tensor(delta[end:right])
-        last = {}
-
-        def evaluate(x, jacobian=False):
-            if 'x' not in last or not np.array_equal(x, last['x']):
-                last.clear()
-                last['x'] = x.copy()
-            def output(z):
-                d = (basis @ z.reshape(len(knots), 9)).reshape(-1, 3, 3)
-                extended = torch.cat((history_left, d, history_right), 0)
-                objective, constraints = problem.values(d, frames, extended)
-                return torch.cat((objective[None], constraints))
-            if 'values' not in last:
-                last['values'] = output(problem.tensor(x)).detach().cpu().numpy()
-            if jacobian and 'jacobian' not in last:
-                last['jacobian'] = torch.autograd.functional.jacobian(output, problem.tensor(x),
-                                                                     vectorize=True).detach().cpu().numpy()
-            return last['jacobian'] if jacobian else last['values']
-
-        initial = delta[frames][knots].reshape(-1)
-        best_feasible = []
-
-        def remember_feasible(x):
-            values = evaluate(x)
-            if (np.isfinite(values).all() and values[1:].min() >= -s.constraint_tolerance
-                    and (not best_feasible or values[0] < best_feasible[0][0])):
-                best_feasible[:] = [(float(values[0]), x.copy())]
-
-        remember_feasible(initial)
-        result = minimize(lambda x: evaluate(x)[0], initial, method='SLSQP',
-                          jac=lambda x: evaluate(x, True)[0],
-                          bounds=[(-cap, cap) for _ in knots for cap in np.repeat(problem.caps.cpu().numpy(), 3)],
-                          constraints=[dict(type='ineq', fun=lambda x: evaluate(x)[1:],
-                                            jac=lambda x: evaluate(x, True)[1:])],
-                          callback=remember_feasible, options=dict(maxiter=s.max_iterations, ftol=1e-8))
-        remember_feasible(result.x)
-        chosen = best_feasible[0][1] if best_feasible else result.x
-        d = (basis.cpu().numpy() @ chosen.reshape(len(knots), 9)).reshape(-1, 3, 3)
-        candidate[frames] = d
-        minimum = float(np.min(evaluate(chosen)[1:]))
-        accepted = bool(np.isfinite(d).all() and minimum >= -s.constraint_tolerance)
-        # A constrained solver can stop at a feasible but worse stationary point.
-        source_feasible = np.min(evaluate(initial)[1:]) >= -s.constraint_tolerance
-        if source_feasible and evaluate(chosen)[0] > evaluate(initial)[0] + 1e-8:
-            accepted = False
-        if accepted:
-            delta[frames] = d
-        context = np.zeros((s.window_frames+4, 3, 3))
-        extended_candidate = np.concatenate((history_left.cpu().numpy(), d, history_right.cpu().numpy()), axis=0)
-        context[:len(extended_candidate)] = extended_candidate
-        candidate_contexts.append(context)
-        windows.append(dict(start=begin, end=end, context_start=left, context_end=right,
-                            accepted=accepted, solver_success=bool(result.success),
-                            selected_iterate='best_feasible' if best_feasible else 'last_infeasible',
-                            iterations=int(result.nit), message=str(result.message),
-                            minimum_constraint=minimum if np.isfinite(minimum) else None,
-                            objective=float(evaluate(chosen)[0]) if np.isfinite(evaluate(chosen)[0]) else None))
-        if progress is not None:
-            progress(windows[-1])
-
-    # Check the FINAL curves together, not just each solver's local view.
-    def edited_runs():
-        edited = np.linalg.norm(delta, axis=(1, 2)) > 1e-9
-        edges = np.flatnonzero(np.diff(np.r_[False, edited, False]))
-        return list(zip(edges[::2], edges[1::2]))
-    final_rejections = []
-    for begin, end in edited_runs():
-        frames = np.arange(begin, end)
-        _, constraints = problem.values(problem.tensor(delta[frames]), frames,
-                                         problem.tensor(delta[max(0, begin-2):min(n, end+2)]))
-        minimum = float(constraints.min().detach().cpu())
-        if not np.isfinite(minimum) or minimum < -s.constraint_tolerance:
-            delta[frames] = 0
-            final_rejections.append(dict(start=int(begin), end=int(end), minimum_constraint=minimum if np.isfinite(minimum) else None,
-                                         reason='Final stitched constraints failed; retained original interval'))
     output = sequence.local_xyzw.copy()
-    changed = np.linalg.norm(delta, axis=-1) > 1e-9
-    for k, joint in enumerate(ids):
-        frames = np.flatnonzero(changed[:, k])
-        if len(frames):
-            q = (Rotation.from_rotvec(delta[frames, k]) *
-                 Rotation.from_quat(sequence.local_xyzw[frames, joint])).as_quat()
-            q *= np.where((q*sequence.local_xyzw[frames, joint]).sum(-1) < 0, -1., 1.)[:, None]
-            output[frames, joint] = q
+    source_wrist = Rotation.from_quat(output[:, wr]).as_rotvec()
+    clipped = np.clip(source_wrist, profile.lower[2], profile.upper[2])
+    correction = gaussian_filter1d(clipped-source_wrist, max(.5, s.smoothing_s*sequence.fps), axis=0, mode='nearest')
+    repaired = np.clip(source_wrist+correction, profile.lower[2], profile.upper[2])
+    # Keep valid, unaffected samples byte-identical.
+    changed = np.linalg.norm(repaired-source_wrist, axis=-1) > 1e-9
+    if changed.any():
+        output[changed, wr] = Rotation.from_rotvec(repaired[changed]).as_quat()
+    wrist_local = Rotation.from_quat(output[:, wr]).as_matrix()
+    elbow_local = Rotation.from_quat(output[:, el]).as_matrix()
+    baseline_world = world[:, el] @ wrist_local
+    source_head = pos[:, wr] + np.einsum('tij,j->ti', world[:, wr], profile.head_offset)
+    clearance = racket_clearance(sequence, profile, pos, baseline_world, wr)
+    threshold = np.minimum(clearance, 0)-s.penetration_tolerance_m
+    source_anchor = pos[:, wr] + np.einsum('tij,j->ti', world[:, wr], profile.shaft*.10)
+    axis = sequence.offsets[wr]/np.linalg.norm(sequence.offsets[wr])
+    rolls = np.zeros(n)
+    records = []
+    occupied = np.zeros(n, dtype=bool)
+    angles = np.arange(s.roll_step_deg, s.forearm_correction_deg+1e-8, s.roll_step_deg)
+    angles = np.ravel(np.column_stack((angles, -angles)))
+    candidates = [dict(event, candidate_frame=event['attack_frame']+offset)
+                  for event in events for offset in (0, -1, 1, -2, 2, -3, 3)]
+    accepted_events = set()
+    for event in candidates:
+        if event['attack_frame'] in accepted_events:
+            continue
+        peak = event['candidate_frame']
+        if peak < 0 or peak >= n:
+            continue
+        if event['kind'] != 'groundstroke_like' or event['weight'] < s.event_confidence:
+            continue
+        times = (np.arange(n)-peak)/sequence.fps
+        # Flat center and cosine transitions; one roll direction per event.
+        duration = np.where(times < 0, s.preparation_s, s.recovery_s)
+        phase = np.clip((duration-abs(times))/s.roll_taper_s, 0, 1)
+        envelope = .5-.5*np.cos(np.pi*phase)
+        frames = np.flatnonzero(envelope > 0)
+        core = np.zeros(n, dtype=bool)
+        core[peak] = True
+        record = dict(attack_frame=int(event['attack_frame']), target_frame=int(peak), start=int(frames[0]), end=int(frames[-1]+1), accepted=False,
+                      reason='No small safe roll reaches target')
+        if occupied[frames].any() or not core.any():
+            record['reason'] = 'Overlapping or insufficient event context'
+            records.append(record)
+            continue
+        base_normal = np.einsum('tij,j->ti', baseline_world, profile.normal)
+        sign = 1 if base_normal[peak] @ net >= 0 else -1
+        base_error = np.degrees(np.arccos(np.clip(sign*(base_normal @ net), -1, 1)))
+        if base_error[core].mean() <= s.target_angle_deg:
+            accepted_events.add(event['attack_frame'])
+            record['reason'] = 'Already aligned'
+            records.append(record)
+            continue
+        for angle in angles:
+            roll = np.radians(angle)*envelope
+            speed = np.gradient(roll)*sequence.fps
+            acceleration = np.gradient(speed)*sequence.fps
+            if (np.degrees(abs(speed)).max() > s.correction_speed_deg_s
+                    or np.degrees(abs(acceleration)).max() > s.correction_acceleration_deg_s2):
+                continue
+            rotation = Rotation.from_rotvec(roll[:, None]*axis).as_matrix()
+            local = elbow_local @ rotation
+            aa = Rotation.from_matrix(local[frames]).as_rotvec()
+            if np.any(aa < profile.lower[1]-1e-8) or np.any(aa > profile.upper[1]+1e-8):
+                continue
+            candidate_world = world[:, el] @ rotation @ wrist_local
+            normal = np.einsum('tij,j->ti', candidate_world, profile.normal)
+            error = np.degrees(np.arccos(np.clip(sign*(normal @ net), -1, 1)))
+            if not np.all(error[core] <= s.target_angle_deg):
+                continue
+            head = pos[:, wr] + np.einsum('tij,j->ti', candidate_world, profile.head_offset)
+            if np.any(np.linalg.norm(head[frames]-source_head[frames], axis=-1) > s.head_displacement_m):
+                continue
+            anchor = pos[:, wr] + np.einsum('tij,j->ti', candidate_world, profile.shaft*.10)
+            if np.any(support[frames] & (np.linalg.norm(anchor[frames]-source_anchor[frames], axis=-1) > s.support_hand_change_m)):
+                continue
+            gaps = racket_clearance(sequence, profile, pos, candidate_world, wr)
+            if np.any(gaps[frames] < threshold[frames]):
+                continue
+            rolls += roll
+            occupied[frames] = True
+            accepted_events.add(event['attack_frame'])
+            record.update(accepted=True, reason='Small safe roll', roll_deg=float(angle))
+            break
+        records.append(record)
+        if progress:
+            progress(record)
+    changed_roll = abs(rolls) > 1e-10
+    if changed_roll.any():
+        rotation = Rotation.from_rotvec(rolls[changed_roll, None]*axis).as_matrix()
+        output[changed_roll, el] = Rotation.from_matrix(elbow_local[changed_roll] @ rotation).as_quat()
+    # Match input signs; stored velocities use relative rotations, not components.
+    output *= np.where(np.sum(output*sequence.local_xyzw, axis=-1) < 0, -1., 1.)[..., None]
     metrics = correction_metrics(sequence, profile, sequence.local_xyzw, output, weight, cone)
-    metrics.update(candidate_correction_rotvec=candidate, support_hand_active=support,
-                   window_candidate_with_context=np.asarray(candidate_contexts).reshape(-1, s.window_frames+4, 3, 3))
+    metrics.update(support_hand_active=support, forearm_roll_deg=np.degrees(rolls),
+                   alignment_selected=occupied)
+    for label, aa in [('before', source_wrist), ('after', repaired)]:
+        violation = np.maximum(np.maximum(profile.lower[2]-aa, aa-profile.upper[2]), 0)
+        metrics['wrist_violation_'+label+'_deg'] = np.degrees(violation.max(-1))
+    ground = (weight > .1) & (np.degrees(cone) < s.overhead_cone_deg-1e-6)
     report = dict(settings=asdict(s), hand=profile.hand, asset=profile.asset_path,
-                  events=events, windows=windows, final_rejections=final_rejections,
-                  changed_frames=int(changed.any(1).sum()),
-                  joint_limit_frames_before=int((metrics['joint_violation_before_deg'] > .001).sum()),
-                  joint_limit_frames_after=int((metrics['joint_violation_after_deg'] > .001).sum()),
-                  orientation_source='3D motion kinematics; no ball contact or 3D racket observation',
-                  collision_model='Sampled racket/forearm against torso capsule, head sphere, ground; source penetration tolerance',
-                  limitations=['Conservative synthetic racket-head path prior',
-                               'Kinematic timing is approximate; overhead serves/smashes share a mode',
-                               'Collision proxies do not guarantee full mesh self-collision freedom'])
-    active = weight > .1
+                  events=events, alignment_intervals=records,
+                  changed_frames=int(np.any(output != sequence.local_xyzw, axis=(1, 2)).sum()),
+                  correction_elapsed_s=perf_counter()-started,
+                  orientation_source='Kinematic hypotheses; no measured contact',
+                  limitations=['Shot confidence is heuristic', 'Sampled collision proxies',
+                               'Wrist repair may change the racket path beyond alignment budgets'])
     for label in ('before', 'after'):
-        report['active_face_angle_'+label+'_deg'] = float(metrics['face_angle_'+label+'_deg'][active].mean()) if active.any() else None
+        report['joint_limit_frames_'+label] = int((metrics['joint_violation_'+label+'_deg'] > .001).sum())
+        report['wrist_limit_frames_'+label] = int((metrics['wrist_violation_'+label+'_deg'] > .001).sum())
+        report['groundstroke_frames_within_target_'+label] = int((ground & (metrics['face_angle_'+label+'_deg'] <= s.target_angle_deg)).sum())
+        report['active_face_angle_'+label+'_deg'] = float(metrics['face_angle_'+label+'_deg'][ground].mean()) if ground.any() else None
+    report['alignment_changed_frames'] = int(changed_roll.sum())
+    report['groundstroke_frames'] = int(ground.sum())
+    report['groundstroke_frames_without_alignment'] = int((ground & ~changed_roll).sum())
     return output, metrics, report

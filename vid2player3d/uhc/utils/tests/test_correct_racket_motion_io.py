@@ -71,7 +71,7 @@ class MotionLibIOTests(unittest.TestCase):
         self.assertEqual(report['joint_limit_frames_after'], 0)
         self.assertEqual(report['changed_frames'], 18)
         with np.load(destination/'diagnostics.npz') as diagnostics:
-            self.assertGreater(len(diagnostics['window_candidate_with_context']), 0)
+            self.assertEqual(diagnostics['forearm_roll_deg'].shape, (18,))
         self.assertTrue((destination/'metrics.png').is_file())
         self.assertEqual({p.name for p in destination.iterdir()}, {
             self.part.name, 'args.yml', 'shape_data.pkl', 'seq_name_splits.pkl',

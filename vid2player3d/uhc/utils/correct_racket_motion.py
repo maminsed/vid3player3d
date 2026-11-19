@@ -77,23 +77,20 @@ def plot_metrics(diagnostics, report, destination):
     else:
         for label, color in (('before', before), ('after', after)):
             axes[0].plot(t, arrays[f'face_angle_{label}_deg'], color=color, label=label.title(), lw=1.1)
-            axes[1].plot(t, arrays[f'joint_violation_{label}_deg'], color=color, label=label.title(), lw=1.1)
+            axes[1].plot(t, arrays.get(f'wrist_violation_{label}_deg', arrays[f'joint_violation_{label}_deg']), color=color, label=label.title(), lw=1.1)
         active = arrays['orientation_weight'] > .1
         axes[0].fill_between(t, 0, arrays['cone_deg'], where=active, color='green', alpha=.13,
-                             label='Preferred cone during attack hypotheses')
+                             label='Net-facing target during attack hypotheses')
         axes[0].set_ylim(0, 92)
         for k, name in enumerate(('Shoulder', 'Forearm', 'Wrist')):
             axes[2].plot(t, arrays['correction_deg'][:, k], label=name, lw=1.1)
         axes[3].plot(t, arrays['wrist_displacement_m']*100, label='Wrist', lw=1.1)
         axes[3].plot(t, arrays['head_displacement_m']*100, label='Racket head', lw=1.1)
         settings = report['settings']
-        axes[3].axhline(settings['wrist_displacement_m']*100, color='tab:blue', ls=':', lw=.9)
-        budget = np.where(arrays['orientation_weight'] > .5, settings['contact_head_displacement_m'],
-                          settings['head_displacement_m'])
-        axes[3].plot(t, budget*100, color='tab:orange', ls=':', lw=.9)
+        axes[3].axhline(settings['head_displacement_m']*100, color='tab:orange', ls=':', lw=.9)
         for ax in axes:
             ax.legend(loc='upper right', fontsize=8)
-    for ax, label in zip(axes, ('Face/net-axis angle (°)', 'Max arm limit violation (°)',
+    for ax, label in zip(axes, ('Face/net-axis angle (°)', 'Wrist limit violation (°)',
                                'Joint correction (°)', 'Path displacement (cm)')):
         ax.set_ylabel(label)
         ax.grid(alpha=.2)
@@ -319,7 +316,7 @@ def main(argv=None):
         raise ValueError('Output already exists; choose a fresh --out-dir: '+str(destination))
     sequence = sequence_from_arrays(motion.lrs.numpy(), motion.grs.numpy(), motion.gts.numpy(),
                                      float(motion._motion_fps[0]))
-    report = dict(schema_version=1, sequence=name, effective_hand=effective,
+    report = dict(schema_version=2, sequence=name, effective_hand=effective,
                   original_handedness=annotation, audit_only=args.audit_only,
                   arguments={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                   settings=asdict(settings), inputs=[fingerprint(parts[0]), fingerprint(source/'args.yml'),
@@ -346,17 +343,17 @@ def main(argv=None):
             corrected = sequence.local_xyzw.copy()
             arrays = correction_metrics(sequence, profile, corrected, corrected, weight, cone)
             arrays['support_hand_active'] = support
-            report.update(status='audit_only', changed_frames=0, events=events, windows=[])
+            report.update(status='audit_only', changed_frames=0, events=events, alignment_intervals=[])
         else:
             print(f'Correcting {name}: {len(sequence.root)} frames, {effective} hand', flush=True)
             corrected, arrays, solve_report = correct_sequence(
                 sequence, profile, settings, str(device), progress=lambda w: print(
                     f"  frames [{w['start']}, {w['end']}): "
-                    f"{'feasible' if w['accepted'] else 'retained previous'}; {w['message']}", flush=True))
+                    f"{'aligned' if w['accepted'] else 'wrist repair only'}; {w['reason']}", flush=True))
             report.update(solve_report, status='corrected' if solve_report['changed_frames'] else 'unchanged')
         active = arrays['orientation_weight'] > .1
         before, after = arrays['face_angle_before_deg'], arrays['face_angle_after_deg']
-        # Summarize contiguous output intervals, rather than overlapping solver windows.
+        # Summarize contiguous edits, including independent wrist repair.
         changed = np.linalg.norm(arrays['correction_rotvec'], axis=(1, 2)) > 1e-8
         boundaries = np.flatnonzero(np.diff(np.r_[False, changed, False]))
         counts = dict(accepted=0, partial=0, unchanged=0)

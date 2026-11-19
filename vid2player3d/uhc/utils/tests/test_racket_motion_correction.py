@@ -12,7 +12,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from uhc.utils.racket_motion_correction import (
-    ArmProblem, BODY_NAMES, BODY_PARENTS, CorrectionSettings, MotionSequence,
+    BODY_NAMES, BODY_PARENTS, CorrectionSettings, MotionSequence,
     attack_envelope, correct_sequence, load_profile, sequence_from_arrays,
 )
 
@@ -89,95 +89,59 @@ class GeometryTests(unittest.TestCase):
         np.testing.assert_allclose(metrics['joint_violation_after_deg'], other['joint_violation_after_deg'], atol=1e-6)
         np.testing.assert_allclose(abs(np.sum(first*second, axis=-1)), 1, atol=1e-8)
 
-    def test_unreachable_repair_retains_source_with_diagnostics(self):
+    def test_large_wrist_violation_is_repaired_without_alignment(self):
         sequence, profile = example(wrist_x=-100)
-        output, metrics, report = correct_sequence(sequence, profile, replace(CorrectionSettings(), max_iterations=12))
-        np.testing.assert_array_equal(output, sequence.local_xyzw)
-        self.assertGreater(report['joint_limit_frames_after'], 0)
-        self.assertFalse(any(w['accepted'] for w in report['windows']))
-        self.assertTrue(np.isfinite(metrics['candidate_correction_rotvec']).all())
+        output, metrics, report = correct_sequence(sequence, profile)
+        self.assertEqual(report['wrist_limit_frames_after'], 0)
+        self.assertEqual(report['alignment_changed_frames'], 0)
+        np.testing.assert_array_equal(output[:, 21], sequence.local_xyzw[:, 21])
 
-    def test_constraint_jacobian_is_finite_and_matches_finite_difference(self):
-        import torch
-        sequence, profile = example(frames=6)
-        settings = CorrectionSettings()
-        weight, cone, support, _ = attack_envelope(sequence, profile, settings, np.array([0, 1, 0]))
-        problem = ArmProblem(sequence, profile, settings, weight, cone, support, [0, 1, 0], 'cpu')
-        rng = np.random.default_rng(17)
-        x = rng.normal(0, .003, (6, 3, 3))
-        frames = np.arange(6)
-        def f(z):
-            value, constraints = problem.values(z, frames, z)
-            return torch.cat((value[None], constraints))
-        analytic = torch.autograd.functional.jacobian(f, problem.tensor(x), vectorize=True).numpy()
-        self.assertTrue(np.isfinite(analytic).all())
-        eps = 1e-6
-        before, after = x.copy(), x.copy()
-        before[2, 2, 0] -= eps
-        after[2, 2, 0] += eps
-        numeric = (f(problem.tensor(after))-f(problem.tensor(before))).numpy()/(2*eps)
-        np.testing.assert_allclose(analytic[:, 2, 2, 0], numeric, atol=1e-5, rtol=1e-4)
+    def test_selective_roll_and_path_limits(self):
+        sequence, profile = example(frames=60, wrist_x=0)
+        # Source face is 35 degrees from net: a small roll can reach 25.
+        sequence.local_xyzw[:, 0] = Rotation.from_euler('x', -10, degrees=True).as_quat()
+        events = [dict(attack_frame=30, kind='groundstroke_like', weight=1.)]
+        envelope = (np.ones(60), np.full(60, np.radians(25)), np.zeros(60, bool), events)
+        with patch('uhc.utils.racket_motion_correction.attack_envelope', return_value=envelope):
+            output, metrics, report = correct_sequence(sequence, profile)
+        self.assertGreater(report['alignment_changed_frames'], 0)
+        self.assertLessEqual(metrics['face_angle_after_deg'][30], 25.0001)
+        self.assertLessEqual(metrics['head_displacement_m'].max(), .100001)
+        self.assertLessEqual(abs(metrics['forearm_roll_deg']).max(), 45)
+        p0, _ = sequence.geometry()
+        p1, _ = sequence.geometry(output)
+        np.testing.assert_allclose(p0[:, :23], p1[:, :23], atol=1e-12)
+        np.testing.assert_array_equal(output[:15], sequence.local_xyzw[:15])
+        for kind, confidence, budget in [('overhead_like', 1., .1), ('groundstroke_like', .5, .1),
+                                          ('groundstroke_like', 1., .00001)]:
+            events[0].update(kind=kind, weight=confidence)
+            with patch('uhc.utils.racket_motion_correction.attack_envelope', return_value=envelope):
+                unchanged, _, rejected = correct_sequence(sequence, profile, replace(CorrectionSettings(), head_displacement_m=budget))
+            self.assertEqual(rejected['alignment_changed_frames'], 0)
+            np.testing.assert_array_equal(unchanged, sequence.local_xyzw)
 
-    def test_two_hand_constraint_and_timing_modes(self):
-        for overhead in (False, True):
-            sequence, profile = example(frames=60, wrist_x=0)
-            theta = 65*np.tanh((30-np.arange(60))/2.)
-            sequence.local_xyzw[:, 20] = (Rotation.from_euler('y', theta, degrees=True) *
-                                          Rotation.from_euler('z', -60 if overhead else 0, degrees=True)).as_quat()
-            weight, cone, _, events = attack_envelope(sequence, profile, CorrectionSettings(), np.array([0, 1, 0]))
-            self.assertEqual(len(events), 1)
-            self.assertEqual(events[0]['kind'], 'overhead_like' if overhead else 'groundstroke_like')
-            self.assertGreater(weight[30], .5)
-            self.assertAlmostEqual(np.degrees(cone[30]), 60 if overhead else 45)
-            self.assertEqual(weight[0], 0)
-            self.assertEqual(weight[-1], 0)
-        sequence, profile = example(frames=6, wrist_x=0)
-        problem = ArmProblem(sequence, profile, CorrectionSettings(), np.ones(6), np.full(6, np.pi/4),
-                             np.ones(6), [0, 1, 0], 'cpu')
-        # A wrist change that moves the handle must violate support coupling.
-        delta = np.zeros((6, 3, 3))
-        delta[:, 2, 2] = .4
-        geometry = problem.geometry(problem.tensor(delta), np.arange(6))
-        anchor = geometry[1] + problem.rotate(geometry[2], problem.tensor(profile.shaft*.1))
-        shift = problem.torch.linalg.vector_norm(problem.other-anchor-problem.base_support, dim=-1).numpy()
-        self.assertGreater(shift.min(), CorrectionSettings().support_hand_change_m)
-        _, constraints = problem.values(problem.tensor(delta), np.arange(6))
-        self.assertTrue((constraints[-6:].numpy() < 0).all())
-
-    def test_new_ground_penetration_is_rejected_by_collision_constraints(self):
-        sequence, profile = example(frames=6, wrist_x=0)
-        source_pos, _ = sequence.geometry()
-        # Put the source's lowest racket sample 2 cm above the floor.
-        sequence.root[:, 2] -= source_pos[:, 22, 2] - .20
-        problem = ArmProblem(sequence, profile, CorrectionSettings(), np.zeros(6), np.full(6, np.pi/4),
-                             np.zeros(6), [0, 1, 0], 'cpu')
-        delta = np.zeros((6, 3, 3))
-        delta[:, 2, 2] = np.pi/2
-        geometry = problem.geometry(problem.tensor(delta), np.arange(6))
-        clearance = problem.clearance(geometry, np.arange(6))
-        threshold = problem.base_clearance.clamp_max(0)-CorrectionSettings().penetration_tolerance_m
-        self.assertLess(float((clearance-threshold).min()), -.1)
-
-    def test_edge_on_face_improves_and_window_seams_remain_bounded(self):
-        sequence, profile = example(frames=30, wrist_x=0)
-        sequence.local_xyzw[:, 0] = Rotation.from_euler('x', 45, degrees=True).as_quat()
-        with patch('uhc.utils.racket_motion_correction.attack_envelope', return_value=(
-                np.ones(30), np.full(30, np.pi/4), np.zeros(30), [])):
-            output, arrays, report = correct_sequence(sequence, profile,
-                                                      replace(CorrectionSettings(), max_iterations=60))
-        self.assertGreater(report['changed_frames'], 0)
-        self.assertLess(np.mean(arrays['face_angle_after_deg']), 70)
-        d = arrays['correction_rotvec']
-        dq = Rotation.from_rotvec(d.reshape(-1, 3)).as_quat().reshape(-1, 3, 4)
-        velocity = (Rotation.from_quat(dq[:-1].reshape(-1, 4)).inv() *
-                    Rotation.from_quat(dq[1:].reshape(-1, 4))).as_rotvec().reshape(-1, 3, 3)*sequence.fps
-        self.assertLessEqual(np.degrees(np.linalg.norm(velocity, axis=-1)).max(), 600.02)
-        acceleration = np.diff(velocity, axis=0)*sequence.fps
-        self.assertLessEqual(np.degrees(np.linalg.norm(acceleration, axis=-1)).max(), 6000.2)
+    def test_collision_and_support_rejection_preserve_wrist_repair(self):
+        sequence, profile = example(frames=60, wrist_x=-25)
+        sequence.local_xyzw[:, 0] = Rotation.from_euler('x', -10, degrees=True).as_quat()
+        events = [dict(attack_frame=30, kind='groundstroke_like', weight=1.)]
+        envelope = (np.ones(60), np.full(60, np.radians(25)), np.ones(60, bool), events)
+        with patch('uhc.utils.racket_motion_correction.attack_envelope', return_value=envelope):
+            output, _, report = correct_sequence(sequence, profile, replace(CorrectionSettings(), support_hand_change_m=1e-8))
+        self.assertEqual(report['alignment_changed_frames'], 0)
+        self.assertEqual(report['wrist_limit_frames_after'], 0)
+        envelope = (envelope[0], envelope[1], np.zeros(60, bool), events)
+        calls = []
+        def blocked(*args):
+            calls.append(1)
+            return np.full((60, 31, 3), 0. if len(calls) == 1 else -1.)
+        with patch('uhc.utils.racket_motion_correction.attack_envelope', return_value=envelope), patch(
+                'uhc.utils.racket_motion_correction.racket_clearance', side_effect=blocked):
+            output, _, report = correct_sequence(sequence, profile)
+        self.assertEqual(report['alignment_changed_frames'], 0)
+        self.assertEqual(report['wrist_limit_frames_after'], 0)
 
     def test_bad_settings_and_net_crossing_fail_explicitly(self):
-        for kwargs in ({'window_frames': 3}, {'wrist_displacement_m': -1}, {'overhead_cone_deg': 90},
-                       {'max_iterations': 3.0}):
+        for kwargs in ({'head_displacement_m': -1}, {'event_confidence': 2}, {'roll_step_deg': 100}):
             with self.assertRaises(ValueError):
                 CorrectionSettings(**kwargs)
         sequence, profile = example()

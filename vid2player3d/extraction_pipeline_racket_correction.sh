@@ -1,7 +1,7 @@
 #!/bin/bash
 LOG_DIR="./logs"
 INPUT_DIR="./data/motion_lib_4"
-OUTDIR="./data/motion_lib_racket_correction"
+OUTDIR="./data/motion_lib_racket_correction_v2"
 
 echo "STARTED OPERATION $(date)" > "$LOG_DIR/mylogs.txt"
 : > "$LOG_DIR/pythonlogs.txt"
@@ -9,7 +9,7 @@ count=0
 failed=0
 
 for DIR in "$INPUT_DIR"/*; do
-    if [ "$count" -ge 4 ]; then
+    if [ "$count" -ge 120 ]; then
         break
     fi
     ((count++))
