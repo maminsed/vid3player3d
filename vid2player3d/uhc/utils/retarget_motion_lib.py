@@ -6,6 +6,12 @@ Example (from any working directory, in the vid2player3d conda environment)::
         --input_dir vid2player3d/data/motion_lib_ik/SCENE \
         --out_dir /tmp/retargeted-SCENE --cfg djokovic_published_v1 --device cpu
 
+Only right-labeled clips are included by default. To also retarget unknown
+(including missing) labels with the right-handed asset, pass
+``--handedness right unknown --unknown-as-right`` or set the preset's
+``handedness: ['right', 'unknown']`` and ``unknown_as_right: True``.
+Left-labeled clips are skipped; original handedness metadata is preserved.
+
 CUDA accelerates batched FK, collision-mesh transforms, and SMPL skinning.
 Contact IK, SciPy derivatives, plotting and MotionLib serialization use CPU.
 No simulation or training runs here. Only load trusted project .pth/.pkl files.
@@ -42,6 +48,8 @@ RETARGET_CONFIGS = {
         'gender': 'male',
         'grip': 'semi_western',
         'righthand': True,
+        'handedness': ['right','unknown'],  # Source labels to include; left is unsupported.
+        'unknown_as_right': True,  # Must be True to include unknown labels.
         # Matches PhysicsMVAEController.create_sim; checked against that source.
         'beta': [-0.9807, 1.4050, -0.4144, 1.4028, -1.3299,
                  2.0045, -1.3108, 0.7475, -0.0924, -0.3262],
@@ -599,6 +607,10 @@ def main(argv=None):
     parser.add_argument('--out_dir', '--out-dir', type=Path, required=True)
     parser.add_argument('--handedness-root', type=Path, help='Optional original motion root containing per-clip handedness reports')
     parser.add_argument('--cfg', choices=sorted(RETARGET_CONFIGS), default='djokovic_published_v1')
+    parser.add_argument('--handedness', nargs='+', choices=('right', 'unknown'),
+                        help='Override cfg handedness selection (default: right only); left is always skipped')
+    parser.add_argument('--unknown-as-right', action='store_true', default=None,
+                        help='Explicitly allow selected unknown/missing labels to use the right-handed asset')
     parser.add_argument('--device', default='auto', help='auto (CUDA if available), cpu, cuda, or cuda:N')
     parser.add_argument('--batch-size', type=int, default=128, help='Maximum frames per FK/skinning batch')
     parser.add_argument('--cpu-threads', type=int, default=4)
@@ -608,6 +620,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.batch_size < 1 or args.cpu_threads < 1:
         parser.error('Batch size and CPU threads must be positive')
+    selection = args.handedness if args.handedness is not None else RETARGET_CONFIGS[args.cfg]['handedness']
+    unknown_as_right = (args.unknown_as_right if args.unknown_as_right is not None
+                        else RETARGET_CONFIGS[args.cfg]['unknown_as_right'])
+    if not selection or any(hand not in ('right', 'unknown') for hand in selection):
+        parser.error('handedness must select right and/or unknown; left retargeting is unsupported')
+    if 'unknown' in selection and unknown_as_right is not True:
+        parser.error('Including unknown handedness requires unknown_as_right=True in cfg or --unknown-as-right')
     source, output = args.input_dir.resolve(), args.out_dir.resolve()
     parts = sorted(source.glob('mlib_part_*.pth'))
     if not parts:
@@ -630,6 +649,7 @@ def main(argv=None):
     if device.type == 'cuda' and not torch.cuda.is_available():
         parser.error('CUDA requested but unavailable; use --device cpu')
     settings = resolve_settings(args.cfg)
+    settings.update(handedness=list(selection), unknown_as_right=unknown_as_right)
     tree, feet, attachment, asset_files = load_asset(settings['asset_path'], device)
     skin = SkinMetrics(settings, device, args.batch_size)
     contact_path = source / 'correction_diagnostics.pkl'
@@ -655,6 +675,7 @@ def main(argv=None):
     from vid2player3d.embodied_pose.utils.handedness import attach_metadata, counts, sequence_name
     hand_records = {}
     records, arrays, splits, names_seen = [], {}, {}, set()
+    skipped = []
     # Stage everything beside the output, so failures do not leave a usable-looking partial library.
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.retarget-', dir=output.parent) as temporary, ExitStack() as resources:
@@ -679,7 +700,14 @@ def main(argv=None):
                 raise ValueError('Inconsistent source sequence boundaries')
             motions = {}
             part_records = []
+            selected_indices = []
             for index in range(m.num_motions()):
+                if handedness[index]['handedness'] not in selection:
+                    name = m._motion_seq_names[index]
+                    skipped.append(dict(name=name, input_part=path.name, handedness_metadata=handedness[index]))
+                    print(f"Skipped {name}: handedness={handedness[index]['handedness']}", flush=True)
+                    continue
+                selected_indices.append(index)
                 phase_started = perf_counter()
                 motion, data, record = retarget_sequence(m, index, tree, feet, attachment, contacts,
                                                        settings, device, skin, args.disable_ik)
@@ -699,30 +727,38 @@ def main(argv=None):
                 records.append(record)
                 part_records.append(record)
                 print(f"Retargeted {record['name']}: {record['frames']} frames, mean Z correction {record['ground_offset_m']:.4f} m", flush=True)
+            if not motions:
+                continue  # MotionLib cannot serialize an empty part.
             phase_started = perf_counter()
             result = MotionLib(motions, m._dof_body_ids, m._dof_offsets,
                                m._key_body_ids.cpu().tolist(), device='cpu', clean_up=True)
-            result._motion_handedness = handedness
-            result._motion_weights = m._motion_weights.cpu().clone()
+            result._motion_handedness = [handedness[i] for i in selected_indices]
+            weights = m._motion_weights[selected_indices].cpu().clone()
+            result._motion_weights = weights / weights.sum() if weights.sum() > 0 else torch.full_like(weights, 1. / len(weights))
             result.retarget_metadata = {'cfg': args.cfg, 'grounded': False, 'source_sole_heights_preserved': True,
+                                        'handedness': list(selection), 'unknown_as_right': unknown_as_right,
                                         'racket_dynamics': settings['racket_dynamics'],
                                         'height_loader_contract': settings['height_loader_contract']}
             torch.save(result, staging / path.name)
-            validate_saved(staging / path.name, m, records=part_records)
+            validate_saved(staging / path.name, m, records=part_records, source_indices=selected_indices)
             timings['library_write_and_validation_s'] += perf_counter() - phase_started
             splits[int(path.stem.rsplit('_', 1)[1])] = [name[2:] if name.startswith('0-') else name for name in motions]
+        if not records:
+            print(f'No sequences matched handedness={list(selection)}; no output written', flush=True)
+            return
         beta_key = ','.join(f'{x:.6f}' for x in settings['beta'])
         joblib.dump({'beta_arr': [np.array(settings['beta'])], 'beta_mapping': {beta_key: 0}}, staging / 'shape_data.pkl')
         # Preserve the producer's sequence-label convention when available.
         source_splits = source / 'seq_name_splits.pkl'
-        joblib.dump(joblib.load(source_splits) if source_splits.exists() else splits,
+        joblib.dump(joblib.load(source_splits) if source_splits.exists() and not skipped else splits,
                     staging / 'seq_name_splits.pkl')
         (staging / 'handedness.json').write_text(json.dumps(
             {'schema_version': 1, 'sequences': hand_records}, indent=2) + '\n')
         manifest['handedness_counts'] = counts(hand_records.values())
+        manifest['skipped_sequences'] = skipped
         np.savez_compressed(staging / 'diagnostics.npz', **arrays)
         report = {'schema_version': 1, 'definitions': METRIC_DEFINITIONS, 'body_names': BODY_NAMES,
-                  'settings': settings, 'sequences': records, 'timings': timings}
+                  'settings': settings, 'sequences': records, 'skipped_sequences': skipped, 'timings': timings}
         phase_started = perf_counter()
         plot_metrics(arrays, records, staging / 'metrics.png')
         timings['plots_s'] = perf_counter() - phase_started
@@ -739,19 +775,21 @@ def main(argv=None):
     print('Timing: ' + ', '.join(f'{key}={value:.2f}' for key, value in timings.items()), flush=True)
 
 
-def validate_saved(path, source, records):
+def validate_saved(path, source, records, source_indices=None):
     """Exercise actual loader interpolation and independently verify saved velocities."""
     import torch
 
     result = torch.load(path, map_location='cpu')
+    if source_indices is None:
+        source_indices = list(range(source.num_motions()))
     for key in ('gts', 'grs', 'lrs', 'grvs', 'gravs', 'dvs'):
         if not torch.isfinite(getattr(result, key)).all():
             raise ValueError(f'Nonfinite saved {key}')
     for key in ('_motion_num_frames', '_motion_fps', '_motion_seq_ids', '_motion_lengths'):
-        torch.testing.assert_close(getattr(result, key), getattr(source, key))
-    if result._motion_seq_names != source._motion_seq_names:
+        torch.testing.assert_close(getattr(result, key), getattr(source, key)[source_indices])
+    if result._motion_seq_names != [source._motion_seq_names[i] for i in source_indices]:
         raise ValueError('Sequence identities changed')
-    if result._motion_handedness != source._motion_handedness:
+    if result._motion_handedness != [source._motion_handedness[i] for i in source_indices]:
         raise ValueError('Handedness metadata changed during retargeting')
     for index, record in enumerate(records):
         start, count = int(result.length_starts[index]), int(result._motion_num_frames[index])
@@ -772,7 +810,9 @@ def validate_saved(path, source, records):
         samples = result.get_motion_state(ids, times, return_rigid_body=True, adjust_height=False)
         if not all(torch.isfinite(value).all() for value in samples if isinstance(value, torch.Tensor)):
             raise ValueError('MotionLib interpolation returned nonfinite state')
-    torch.testing.assert_close(result.gts[..., 0, :2], source.gts[..., 0, :2], rtol=0, atol=0)
+    source_xy = torch.cat([source.gts[int(source.length_starts[i]):
+        int(source.length_starts[i] + source._motion_num_frames[i]), 0, :2] for i in source_indices])
+    torch.testing.assert_close(result.gts[..., 0, :2], source_xy, rtol=0, atol=0)
 
 
 if __name__ == '__main__':

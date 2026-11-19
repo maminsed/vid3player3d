@@ -13,14 +13,13 @@ count=0
 failed=0
 
 for DIR in "$GVHMR_ROOT_DIR"/*; do
-    if [ "$count" -ge 120 ]; then
+    if [ "$count" -ge 320 ]; then
         break
     fi
     ((count++))
     FILE_NAME="$(basename "$DIR")"
 
-    if [ -f "$OUT_DIR/$FILE_NAME/.ground_v1_complete" ] && \
-       [ -f "$OUT_DIR/$FILE_NAME/mlib_part_00000.pth" ] && \
+    if [ -f "$OUT_DIR/$FILE_NAME/mlib_part_00000.pth" ] && \
        [ -f "$OUT_DIR/$FILE_NAME/mlib_part_00000_render.pkl" ]; then
         echo "$OUT_DIR/$FILE_NAME already complete" >> "$LOG_DIR/mylogs.txt"
         continue;

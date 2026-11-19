@@ -2,6 +2,7 @@
 from pathlib import Path
 from contextlib import redirect_stderr
 import io
+import copy
 import json
 import sys
 import tempfile
@@ -105,21 +106,21 @@ class RetargetTests(unittest.TestCase):
                               [3, 7, 18, 23], device='cpu', clean_up=True)
                 if part == 0:
                     from embodied_pose.utils.handedness import compact_record
-                    m._motion_handedness = [compact_record({'handedness': 'left'})]
+                    m._motion_handedness = [compact_record({'handedness': 'right'})]
                 originals.append(m)
                 torch.save(m, source / f'mlib_part_{part:05d}.pth')
-            main(['--input_dir', str(source), '--out_dir', str(output), '--device', 'cpu', '--batch-size', '4'])
+            main(['--input_dir', str(source), '--out_dir', str(output), '--device', 'cpu', '--batch-size', '4', '--handedness', 'right', 'unknown', '--unknown-as-right'])
             report = json.loads((output / 'diagnostics.json').read_text())
             self.assertEqual(len(report['sequences']), 2)
             sidecar = json.loads((output / 'handedness.json').read_text())
-            self.assertEqual(sidecar['sequences']['clip_0']['handedness'], 'left')
+            self.assertEqual(sidecar['sequences']['clip_0']['handedness'], 'right')
             self.assertEqual(sidecar['sequences']['clip_1']['status'], 'missing')
             merged = torch.load(output / 'mlib_part_00000.pth', map_location='cpu')
             other = torch.load(output / 'mlib_part_00001.pth', map_location='cpu')
             other.__dict__.pop('_motion_handedness')  # Mixed legacy/current library merge.
             merged.merge_multiple_motion_libs([other])
             self.assertEqual(merged._motion_seq_names, ['clip_0', 'clip_1'])
-            self.assertEqual([r['handedness'] for r in merged._motion_handedness], ['left', 'unknown'])
+            self.assertEqual([r['handedness'] for r in merged._motion_handedness], ['right', 'unknown'])
             self.assertEqual(merged._motion_handedness[1]['status'], 'missing')
             self.assertTrue((output / 'metrics.png').stat().st_size > 1000)
             self.assertTrue((output / 'args.yaml').exists())
@@ -155,7 +156,7 @@ class RetargetTests(unittest.TestCase):
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 main(['--input_dir', str(source), '--out_dir', str(output), '--device', 'cpu'])
             unchanged = Path(folder) / 'without_ik'
-            main(['--input_dir', str(source), '--out_dir', str(unchanged), '--device', 'cpu', '--disable-ik', '--verbose'])
+            main(['--input_dir', str(source), '--out_dir', str(unchanged), '--device', 'cpu', '--disable-ik', '--verbose', '--handedness', 'right', 'unknown', '--unknown-as-right'])
             import cv2
             capture = cv2.VideoCapture(str(unchanged / 'comparison.mp4'))
             try:
@@ -181,6 +182,46 @@ class RetargetTests(unittest.TestCase):
             for part, original in enumerate(originals):
                 result = torch.load(unchanged / f'mlib_part_{part:05d}.pth', map_location='cpu')
                 torch.testing.assert_close(result.lrs, original.lrs, rtol=0, atol=1e-7)
+
+
+            # Filter a mixed part, omit an entirely left-handed part, and keep
+            # selected weights/metadata/frame boundaries aligned.
+            from embodied_pose.utils.handedness import compact_record
+            mixed_source = Path(folder) / 'mixed'
+            mixed_source.mkdir()
+            left = copy.deepcopy(originals[0])
+            left._motion_seq_names = ['left_clip']
+            left._motion_handedness = [compact_record({'handedness': 'left'})]
+            torch.save(left, mixed_source / 'mlib_part_00001.pth')
+            mixed = copy.deepcopy(left)
+            mixed.merge_multiple_motion_libs(copy.deepcopy(originals))
+            mixed._motion_weights = torch.tensor([.6, .1, .3])
+            torch.save(mixed, mixed_source / 'mlib_part_00000.pth')
+            import joblib
+            joblib.dump({0: ['left_clip', 'clip_0', 'clip_1'], 1: ['left_clip']},
+                        mixed_source / 'seq_name_splits.pkl')
+            filtered = Path(folder) / 'filtered'
+            main(['--input-dir', str(mixed_source), '--out-dir', str(filtered), '--device', 'cpu',
+                  '--disable-ik', '--handedness', 'right', 'unknown', '--unknown-as-right'])
+            selected = torch.load(filtered / 'mlib_part_00000.pth', map_location='cpu')
+            self.assertEqual(selected._motion_seq_names, ['clip_0', 'clip_1'])
+            self.assertEqual([r['handedness'] for r in selected._motion_handedness], ['right', 'unknown'])
+            torch.testing.assert_close(selected._motion_weights, torch.tensor([.25, .75]))
+            self.assertFalse((filtered / 'mlib_part_00001.pth').exists())
+            self.assertEqual(joblib.load(filtered / 'seq_name_splits.pkl'), {0: ['clip_0', 'clip_1']})
+            self.assertEqual(len(json.loads((filtered / 'diagnostics.json').read_text())['skipped_sequences']), 2)
+            # The default admits only right; an all-left input writes nothing.
+            only_left = Path(folder) / 'only_left'
+            only_left.mkdir()
+            torch.save(left, only_left / 'mlib_part_00000.pth')
+            empty_output = Path(folder) / 'empty_output'
+            main(['--input-dir', str(only_left), '--out-dir', str(empty_output), '--device', 'cpu'])
+            self.assertFalse(empty_output.exists())
+
+    def test_unknown_requires_explicit_right_hand_assumption(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            main(['--input-dir', '/unused', '--out-dir', '/unused-output',
+                  '--handedness', 'right', 'unknown'])
 
 
 if __name__ == '__main__':
