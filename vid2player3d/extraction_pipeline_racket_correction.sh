@@ -32,6 +32,7 @@ for DIR in "$INPUT_DIR"/*; do
         --cfg fixed_semi_western \
         --device cuda:0 \
         --verbose \
+        --unknown-hand right \
         >> "$LOG_DIR/pythonlogs.txt" 2>&1; then
         echo "Ended FILE $FILE_NAME at $(date)" >> "$LOG_DIR/mylogs.txt"
         echo "$FILE_NAME" >> "$LOG_DIR/processed.txt"
