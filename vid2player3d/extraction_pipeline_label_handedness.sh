@@ -2,11 +2,18 @@
 GVHMR_ROOT_DIR="../GVHMR/outputs/demo_2"
 TP_ROOT_DIR="../TennisProject/res_2"
 HIGH_RES_DIR="../TennisProject/chopped_2"
-LOG_DIR="./logs"
+LOG_DIR="./logs/label_handedness"
 INPUT_DIR="./data/motion_lib_4"
+
+mkdir -p $LOG_DIR
 
 echo "STARTED OPERATION $(date)" > "$LOG_DIR/mylogs.txt"
 : > "$LOG_DIR/pythonlogs.txt"
+
+echo "" &> "$LOG_DIR/mylogs.txt"
+echo "" &> "$LOG_DIR/pythonlogs.txt"
+echo "" &> "$LOG_DIR/processed.txt"
+
 count=0
 failed=0
 unknown=0
@@ -14,7 +21,12 @@ right=0
 left=0
 
 for DIR in "$INPUT_DIR"/*; do
-    if [ "$count" -ge 120 ]; then
+    [ -d "$DIR" ] || continue
+    if ! compgen -G "$DIR/mlib_part_*.pth" > /dev/null; then
+        echo "$DIR skipped: no MotionLib part (incomplete/invalid extraction)" >> "$LOG_DIR/mylogs.txt"
+        continue
+    fi
+    if [ "$count" -ge 350 ]; then
         break
     fi
     ((count++))
@@ -38,8 +50,8 @@ for DIR in "$INPUT_DIR"/*; do
         --tp_dir "$TP_ROOT_DIR" \
         --higher_res_dir "$HIGH_RES_DIR" \
         --device cuda:0 \
-        --verbose \
         >> "$LOG_DIR/pythonlogs.txt" 2>&1; then
+        # --verbose \
         echo "Ended FILE $FILE_NAME at $(date)" >> "$LOG_DIR/mylogs.txt"
         echo "$FILE_NAME" >> "$LOG_DIR/processed.txt"
 

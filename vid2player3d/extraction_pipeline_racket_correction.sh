@@ -1,7 +1,9 @@
 #!/bin/bash
-LOG_DIR="./logs"
+LOG_DIR="./logs/racket_correction"
 INPUT_DIR="./data/motion_lib_4"
 OUTDIR="./data/motion_lib_racket_correction_v2"
+
+mkdir -p $LOG_DIR
 
 echo "STARTED OPERATION $(date)" > "$LOG_DIR/mylogs.txt"
 : > "$LOG_DIR/pythonlogs.txt"
@@ -9,7 +11,12 @@ count=0
 failed=0
 
 for DIR in "$INPUT_DIR"/*; do
-    if [ "$count" -ge 120 ]; then
+    [ -d "$DIR" ] || continue
+    if ! compgen -G "$DIR/mlib_part_*.pth" > /dev/null; then
+        echo "$DIR skipped: no MotionLib part (incomplete/invalid extraction)" >> "$LOG_DIR/mylogs.txt"
+        continue
+    fi
+    if [ "$count" -ge 350 ]; then
         break
     fi
     ((count++))
