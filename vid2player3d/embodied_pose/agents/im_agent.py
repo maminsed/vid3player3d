@@ -13,9 +13,9 @@ from rl_games.algos_torch.running_mean_std import RunningMeanStd
 
 import embodied_pose.learning.common_agent as common_agent
 import embodied_pose.learning.amp_datasets as amp_datasets
+from embodied_pose.learning.lr_schedulers import PiecewiseLinearScheduler
 from embodied_pose.utils.tools import AverageMeter, get_eta_str
-from embodied_pose.models.running_norm import RunningNorm
-from embodied_pose.utils.rollout_normalization import RolloutNormalization
+from embodied_pose.utils.rollout_normalization import build_rollout_normalization
 
 
 def swap01(arr):
@@ -32,6 +32,8 @@ class ImitatorAgent(common_agent.CommonAgent):
 
     def __init__(self, base_name, config):
         a2c_common.A2CBase.__init__(self, base_name, config)
+        if config.get('lr_schedule') == 'piecewise_linear':
+            self.scheduler = PiecewiseLinearScheduler(config['lr_schedule_points'])
         self.task = self.vec_env.env.task
         self._load_config_params(config)
 
@@ -97,21 +99,12 @@ class ImitatorAgent(common_agent.CommonAgent):
         else:
             print(f"Not loading pretrained model from: {pretrained_model_cp} because {config.get('load_checkpoint', False)}")
 
-        self.rollout_normalization = None
         norm_cfg = config.get('observation_normalization', {})
-        norm_mode = norm_cfg.get('mode', 'legacy')
-        if norm_mode not in ('legacy', 'rollout_ema'):
-            raise ValueError('observation_normalization.mode must be legacy or rollout_ema')
-        if norm_mode == 'rollout_ema':
-            if config.get('pretrained_running_obs_count') is not None:
-                raise ValueError('rollout_ema preserves prior statistics; remove pretrained_running_obs_count')
-            normalizer = getattr(self.model.a2c_network, 'running_obs', None)
-            if not isinstance(normalizer, RunningNorm):
-                raise ValueError('rollout_ema requires use_running_obs and running_obs_type: ours')
-            if self.multi_gpu or self.is_rnn:
-                raise ValueError('rollout_ema currently requires single-process, non-RNN PPO')
-            self.rollout_normalization = RolloutNormalization(
-                normalizer, **{k: v for k, v in norm_cfg.items() if k != 'mode'})
+        self.rollout_normalization = build_rollout_normalization(
+            getattr(self.model.a2c_network, 'running_obs', None), norm_cfg,
+            multi_gpu=self.multi_gpu, is_rnn=self.is_rnn)
+        if self.rollout_normalization is not None and config.get('pretrained_running_obs_count') is not None:
+            raise ValueError('after_ppo normalization preserves prior statistics; remove pretrained_running_obs_count')
         self._normalization_metrics = {}
         self.checkpoint_epochs = set(config.get('checkpoint_epochs', []))
 
@@ -145,8 +138,20 @@ class ImitatorAgent(common_agent.CommonAgent):
     def restore(self, cp_name):
         cp_path = (cp_name if os.path.isfile(cp_name) or str(cp_name).endswith('.pth')
                    else os.path.join(self.network_path, f"{self.config['name']}_{cp_name}.pth"))
-        checkpoint = torch.load(cp_path, map_location=self.device)
+        checkpoint = torch.load(cp_path, map_location=self.ppo_device)
         self.set_full_state_weights(checkpoint)
+        # Adam restores its saved LR, while last_lr is initialized from YAML.
+        # Synchronize them before any gradient update; the epoch schedule takes
+        # precedence when explicitly configured for this continuation.
+        self.last_lr = self.optimizer.param_groups[0]['lr']
+        self._apply_epoch_learning_rate()
+        print(f'Resumed {cp_path}: epoch={self.epoch_num}, frame={self.frame}, '
+              f'lr={self.last_lr:.8g}; next epoch={self.epoch_num + 1}')
+
+    def _apply_epoch_learning_rate(self):
+        if isinstance(self.scheduler, PiecewiseLinearScheduler):
+            self.last_lr = self.scheduler.rate_at(self.epoch_num)
+            self.update_lr(self.last_lr)
 
     def load_pretrained(self, cp_path):
         if not os.path.isfile(cp_path):
@@ -205,10 +210,9 @@ class ImitatorAgent(common_agent.CommonAgent):
     def train(self):
         args = self.config['args']
         self.init_tensors()
-        self.last_mean_rewards = -100500
         start_time = time.time()
         total_time = 0
-        self.frame = 0
+        # A2CBase initializes these counters; restore() may have replaced them.
         self.obs = self.env_reset()
         self.curr_frames = self.batch_size_envs
 
@@ -356,6 +360,7 @@ class ImitatorAgent(common_agent.CommonAgent):
         return res_dict
 
     def train_epoch(self):
+        self._apply_epoch_learning_rate()
         if self.rollout_normalization is not None:
             self.rollout_normalization.begin()
         train_info = super().train_epoch()

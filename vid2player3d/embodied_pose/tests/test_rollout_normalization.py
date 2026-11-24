@@ -9,7 +9,7 @@ import yaml
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT))
 from embodied_pose.models.running_norm import RunningNorm
-from embodied_pose.utils.rollout_normalization import RolloutNormalization
+from embodied_pose.utils.rollout_normalization import RolloutNormalization, build_rollout_normalization
 
 
 class RolloutNormalizationTests(unittest.TestCase):
@@ -100,6 +100,90 @@ class RolloutNormalizationTests(unittest.TestCase):
         self.assertEqual(adapter.commit(self.policy(norm)), resumed.commit(self.policy(restored)))
         for key in norm.state_dict():
             self.assertTrue(torch.equal(norm.state_dict()[key], restored.state_dict()[key]))
+
+    def test_cumulative_matches_pooling_all_unique_observations(self):
+        prior = torch.tensor([[1., 2.], [3., 6.], [-2., 4.]])
+        fresh = torch.tensor([[8., 3.], [5., -4.], [-1., 7.]])
+        norm = RunningNorm(2)
+        norm.update(prior)
+        adapter = build_rollout_normalization(norm, {
+            'update_timing': 'after_ppo', 'averaging': 'cumulative'})
+        state = {key: value.clone() for key, value in norm.state_dict().items()}
+        adapter.observe(fresh[:1]); adapter.observe(fresh[1:])
+        for _ in range(6):
+            norm.train()(fresh)
+        for key, value in state.items():
+            self.assertTrue(torch.equal(norm.state_dict()[key], value))
+        self.assertEqual(adapter.probes, [])
+        result = adapter.commit()  # No policy probes, EMA, or KL guard required.
+        pooled = torch.cat([prior, fresh])
+        torch.testing.assert_close(norm.mean, pooled.mean(0))
+        torch.testing.assert_close(norm.var, pooled.var(0, unbiased=False))
+        torch.testing.assert_close(norm.std, pooled.std(0, unbiased=False))
+        self.assertEqual(norm.n.item(), len(pooled))
+        self.assertEqual(result, {'normalization/update_fraction': .5})
+        self.assertEqual(adapter.commit(), {'normalization/update_fraction': 0.})
+
+    def test_cumulative_preserves_large_prior_count_and_small_updates(self):
+        norm = self.norm()
+        adapter = RolloutNormalization(norm, averaging='cumulative')
+        prior_count = norm.n.item()
+        x = torch.tensor([[1., 2.], [3., 4.]])
+        adapter.observe(x)
+        result = adapter.commit()
+        rate = len(x) / (prior_count + len(x))
+        self.assertEqual(result['normalization/update_fraction'], rate)
+        torch.testing.assert_close(norm.mean, rate * x.mean(0), rtol=1e-6, atol=0)
+        self.assertGreater(norm.mean.min().item(), 0)
+        self.assertEqual(norm.n.item(), prior_count + len(x))
+
+    def test_cumulative_initialization_and_checkpoint_resume(self):
+        norm = RunningNorm(2)
+        adapter = RolloutNormalization(norm, averaging='cumulative')
+        x = torch.tensor([[1., 2.], [3., 4.]])
+        adapter.observe(x); adapter.commit()
+        restored = RunningNorm(2)
+        resumed = RolloutNormalization(restored, averaging='cumulative')
+        restored.load_state_dict(norm.state_dict(), strict=True)
+        # Loading buffers must not re-enable per-forward updates.
+        self.assertFalse(restored.update_on_forward)
+        for instance in (adapter, resumed):
+            instance.observe(x * 2); instance.commit()
+        for key, value in norm.state_dict().items():
+            self.assertTrue(torch.equal(restored.state_dict()[key], value))
+
+    def test_new_ema_config_matches_old_rollout_ema_exactly(self):
+        cfg = yaml.safe_load((PROJECT/'embodied_pose/cfg/tennis_im_training_2_ft_v2.yaml').read_text())
+        settings = cfg['params']['config']['observation_normalization']
+        self.assertEqual(settings['update_timing'], 'after_ppo')
+        self.assertEqual(settings['averaging'], 'ema')
+        old_settings = {key: value for key, value in settings.items()
+                        if key not in ('update_timing', 'averaging')}
+        old_settings['mode'] = 'rollout_ema'
+        old_norm, new_norm = self.norm(), self.norm()
+        old = build_rollout_normalization(old_norm, old_settings)
+        new = build_rollout_normalization(new_norm, settings)
+        for scale in (1., 3., 10.):
+            x = torch.tensor([[1., 2.], [3., 4.]]) * scale
+            old.observe(x); new.observe(x)
+            self.assertEqual(old.commit(self.policy(old_norm)), new.commit(self.policy(new_norm)))
+            for key, value in old_norm.state_dict().items():
+                self.assertTrue(torch.equal(new_norm.state_dict()[key], value))
+
+    def test_config_separates_timing_and_averaging(self):
+        cfg = yaml.safe_load((PROJECT/'embodied_pose/cfg/tennis_im_training_2.yaml').read_text())
+        settings = cfg['params']['config']
+        self.assertNotIn('pretrained_running_obs_count', settings)
+        self.assertEqual(settings['observation_normalization'], {
+            'update_timing': 'after_ppo', 'averaging': 'cumulative'})
+        self.assertIsNone(build_rollout_normalization(None, {}))
+        for invalid in ({'update_timing': 'bad'},
+                        {'update_timing': 'forward', 'averaging': 'ema'},
+                        {'update_timing': 'after_ppo', 'averaging': 'bad'},
+                        {'update_timing': 'after_ppo', 'averaging': 'cumulative', 'rate': .01},
+                        {'mode': 'rollout_ema', 'averaging': 'ema'}):
+            with self.subTest(config=invalid), self.assertRaises(ValueError):
+                build_rollout_normalization(self.norm(), invalid)
 
     def test_v2_experiment_is_separate_and_preserves_physics(self):
         cfg = PROJECT/'embodied_pose/cfg'

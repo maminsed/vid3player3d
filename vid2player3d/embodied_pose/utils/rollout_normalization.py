@@ -1,12 +1,45 @@
-"""Adapt observation moments between PPO iterations, with a policy drift limit."""
+"""Update observation moments after PPO, using cumulative or guarded EMA averaging."""
 import math
 
 import torch
 
+from embodied_pose.models.running_norm import RunningNorm
+
+
+def build_rollout_normalization(normalizer, config, *, multi_gpu=False, is_rnn=False):
+    """Separate update timing from averaging; retain old mode aliases."""
+    config = dict(config)
+    mode = config.pop('mode', None)
+    if mode is not None:
+        if mode not in ('legacy', 'rollout_ema'):
+            raise ValueError('unknown observation_normalization.mode')
+        if 'update_timing' in config or 'averaging' in config:
+            raise ValueError('use update_timing/averaging or legacy mode, not both')
+        config['update_timing'] = 'after_ppo' if mode == 'rollout_ema' else 'forward'
+        config['averaging'] = 'ema' if mode == 'rollout_ema' else 'cumulative'
+    timing = config.pop('update_timing', 'forward')
+    averaging = config.pop('averaging', 'cumulative')
+    if timing == 'forward':
+        if averaging != 'cumulative' or config:
+            raise ValueError('forward normalization supports only legacy cumulative averaging')
+        return None
+    if timing != 'after_ppo':
+        raise ValueError('observation_normalization.update_timing must be forward or after_ppo')
+    if not isinstance(normalizer, RunningNorm):
+        raise ValueError('after_ppo normalization requires use_running_obs and running_obs_type: ours')
+    if multi_gpu or is_rnn:
+        raise ValueError('after_ppo normalization currently requires single-process, non-RNN PPO')
+    if averaging == 'cumulative' and config:
+        raise ValueError('cumulative averaging does not use EMA rates or policy-drift limits')
+    return RolloutNormalization(normalizer, averaging=averaging, **config)
+
 
 class RolloutNormalization:
     def __init__(self, normalizer, rate=0.01, max_policy_kl=0.001,
-                 max_probe_kl=0.05, probe_envs_per_step=64, max_backtracks=12):
+                 max_probe_kl=0.05, probe_envs_per_step=64, max_backtracks=12,
+                 averaging='ema'):
+        if averaging not in ('cumulative', 'ema'):
+            raise ValueError('observation_normalization.averaging must be cumulative or ema')
         if not 0 < rate <= 1:
             raise ValueError('rollout normalization rate must be in (0, 1]')
         if not all(math.isfinite(x) and x > 0 for x in (max_policy_kl, max_probe_kl)):
@@ -14,6 +47,7 @@ class RolloutNormalization:
         if probe_envs_per_step < 1 or max_backtracks < 0:
             raise ValueError('invalid rollout normalization probe/backtrack settings')
         self.normalizer = normalizer
+        self.averaging = averaging
         self.rate = rate
         self.max_policy_kl = max_policy_kl
         self.max_probe_kl = max_probe_kl
@@ -43,6 +77,8 @@ class RolloutNormalization:
             self.m2 += var * size + delta.square() * (self.count * size / total)
             self.mean += delta * (size / total)
         self.count += size
+        if self.averaging == 'cumulative':
+            return
         # Evenly sample environments at every timestep, retaining only a small
         # probe instead of a second full [env, time, observation] buffer.
         indices = torch.linspace(0, size - 1, min(size, self.probe_envs_per_step),
@@ -50,13 +86,16 @@ class RolloutNormalization:
         self.probes.append(x[indices].clone())
 
     @torch.no_grad()
-    def commit(self, policy):
-        """policy(x) returns Gaussian means and log standard deviations.
+    def commit(self, policy=None):
+        """Commit unique rollout moments once after PPO.
 
-        Compare the same post-PPO weights under old and candidate normalization.
-        Backtrack the moment blend until both average and worst probe KL pass.
-        No candidates change weights or consume random numbers.
+        Cumulative averaging pools counts without evaluating the policy. EMA
+        uses policy(x), returning Gaussian means and log standard deviations,
+        to backtrack the blend until average and worst probe KL pass. Compare
+        the same post-PPO weights; candidates never consume random numbers.
         """
+        if self.averaging == 'cumulative':
+            return self._commit_cumulative()
         metrics = {'normalization/update_fraction': 0.,
                    'normalization/policy_kl': 0.,
                    'normalization/max_probe_kl': 0.}
@@ -101,3 +140,23 @@ class RolloutNormalization:
                 norm.std.copy_(old_std)
             self.begin()
         return metrics
+
+    @torch.no_grad()
+    def _commit_cumulative(self):
+        """Pool new unique observations with the checkpoint's full prior count.
+
+        Compute the new fraction directly rather than 1 - float32(old_weight),
+        which can round to zero for large inherited counts.
+        """
+        if not self.count:
+            return {'normalization/update_fraction': 0.}
+        norm = self.normalizer
+        rate = self.count / (norm.n.item() + self.count)
+        delta = self.mean - norm.mean
+        norm.var.copy_((1 - rate) * norm.var + rate * (self.m2 / self.count) +
+                       rate * (1 - rate) * delta.square())
+        norm.mean.lerp_(self.mean, rate)
+        norm.std.copy_(norm.var.clamp_min(0).sqrt())
+        norm.n.add_(self.count)
+        self.begin()
+        return {'normalization/update_fraction': rate}

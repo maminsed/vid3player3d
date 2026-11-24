@@ -211,7 +211,7 @@ class HumanoidSMPLIM(HumanoidSMPL):
             self.gym.apply_rigid_body_force_tensors(self.sim, gymtorch.unwrap_tensor(forces), gymtorch.unwrap_tensor(torques), gymapi.ENV_SPACE)
 
         self._save_prev_target_motion_state()
-        if self.cfg['env'].get('tracking_diagnostics', False):
+        if self.cfg['env'].get('tracking_diagnostics', True):
             wrist_chain = self.body_names.index('R_Thorax')
             chest = self.body_names.index('Chest')
             self._previous_collar_rot = quat_mul(quat_conjugate(self._rigid_body_rot[:, chest]),
@@ -521,7 +521,7 @@ class HumanoidSMPLIM(HumanoidSMPL):
         self.extras["terminate"] = self._terminate_buf
         self.extras["sub_rewards"] = self._sub_rewards
         self.extras["sub_rewards_names"] = self._sub_rewards_names
-        if self.cfg['env'].get('tracking_diagnostics', False):
+        if self.cfg['env'].get('tracking_diagnostics', True):
             self.extras['tracking'] = self._tracking_metrics()
 
         # debug viz

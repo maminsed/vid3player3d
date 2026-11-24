@@ -23,7 +23,7 @@ env:
   terminationHeadHeight: 0.6
   enableEarlyTermination: True
   # Create this manifest from the retargeted libraries before full training.
-  motion_file: embodied_pose/cfg/tennis_motion_lib_2_ft.yaml
+  motion_file: embodied_pose/cfg/tennis_motion_lib_3_ft.yaml
   asset_mode: fixed
   adjust_motion_height: True  # Match ft v1 for this normalization comparison; also use True for evaluation.
   gpu_motion_lib: True
@@ -150,18 +150,19 @@ params:
   load_checkpoint: False
 
   config:
-    pretrained_model_cp: output/tennis_im_training_2/models/tennis_motion_2_latest.pth
+    name: tennis_motion_3_ft_v2
+    pretrained_model_cp: output/tennis_im_training_2/models/tennis_motion_3_latest.pth
     strict_pretrained: True
     # Restart from the original checkpoint, preserving all normalization buffers.
     # Statistics stay fixed during rollout + PPO, then adapt once between epochs.
     observation_normalization:
-      mode: rollout_ema
+      update_timing: after_ppo
+      averaging: ema
       rate: 0.01
       max_policy_kl: 0.001
       max_probe_kl: 0.05
       probe_envs_per_step: 64
       max_backtracks: 12
-    name: tennis_motion_2_ft_v2
     player:
       games_num: 1
       determenistic: True

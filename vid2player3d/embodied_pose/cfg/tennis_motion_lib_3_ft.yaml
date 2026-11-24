@@ -1,0 +1,502 @@
+# Paths are relative to this YAML file. Each entry must identify a motion-library .pth.
+# Includes available libraries from motion_lib_retarget_v2; existing explicit exclusions remain commented.
+motions:
+  - file : "../../data/motion_lib_retarget_v2/Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene000-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene000-002/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene005-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene021-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Adrian_Mannarino_vs._Jiri_Lehecka_reencoded-scene026-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene002-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene005-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene005-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene007-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene011-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene021-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene021-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Bublik_vs._Tommy_Paul_reencoded-scene022-000/mlib_part_00000.pth"
+    weight: 1.0
+  # Existing explicit exclusion.
+  # - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene001-000/mlib_part_00000.pth"
+  #   weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene014-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene014-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene018-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene018-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene021-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene022-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene024-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Alexander_Zverev_vs._Felix_Auger-Aliassime_reencoded-scene026-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene000-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene001-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene003-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene015-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene016-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene018-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Beatriz_Haddad_Maia_reencoded-scene018-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene009-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene012-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene027-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene027-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene033-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Amanda_Anisimova_vs._Iga_Swiatek_reencoded-scene037-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene003-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene003-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene006-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene014-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene014-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene016-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Anna_Kalinskaya_vs._Iga_Swiatek_reencoded-scene019-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Arthur_Rinderknech_vs._Carlos_Alcaraz_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Arthur_Rinderknech_vs._Carlos_Alcaraz_reencoded-scene016-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Arthur_Rinderknech_vs._Carlos_Alcaraz_reencoded-scene027-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Arthur_Rinderknech_vs._Carlos_Alcaraz_reencoded-scene032-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Arthur_Rinderknech_vs._Carlos_Alcaraz_reencoded-scene041-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Arthur_Rinderknech_vs._Carlos_Alcaraz_reencoded-scene055-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene000-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene002-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene006-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene006-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene008-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene011-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene011-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene011-002/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene015-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Amanda_Anisimova_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene007-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene007-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene013-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene021-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene025-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene028-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene031-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Cristina_Bucsa_reencoded-scene034-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene001-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene019-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene020-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene020-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene020-002/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene021-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Jessica_Pegula_reencoded-scene025-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Leylah_Fernandez_Round_3_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Leylah_Fernandez_Round_3_reencoded-scene001-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Aryna_Sabalenka_vs._Leylah_Fernandez_Round_3_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Barbora_Krejcikova_vs._Taylor_Townsend_reencoded-scene005-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Barbora_Krejcikova_vs._Taylor_Townsend_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Barbora_Krejcikova_vs._Taylor_Townsend_reencoded-scene015-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Barbora_Krejcikova_vs._Taylor_Townsend_reencoded-scene018-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Barbora_Krejcikova_vs._Taylor_Townsend_reencoded-scene026-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Barbora_Krejcikova_vs._Taylor_Townsend_reencoded-scene032-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Barbora_Krejcikova_vs._Taylor_Townsend_reencoded-scene036-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene000-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene005-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene005-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene005-002/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene015-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene015-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Beatriz_Haddad_Maia_vs._Maria_Sakkari_reencoded-scene017-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ben_Shelton_vs._Adrian_Mannarino_Round_3_reencoded-scene006-002/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene009-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene015-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene019-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene023-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene029-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene033-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene040-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene042-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Coleman_Wong_vs._Andrey_Rublev_reencoded-scene047-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene008-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene008-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene018-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene024-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene029-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene033-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daniel_Altmaier_vs._Alex_de_Minaur_reencoded-scene038-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daria_Kasatkina_vs._Naomi_Osaka_Round_3_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daria_Kasatkina_vs._Naomi_Osaka_Round_3_reencoded-scene006-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daria_Kasatkina_vs._Naomi_Osaka_Round_3_reencoded-scene013-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Daria_Kasatkina_vs._Naomi_Osaka_Round_3_reencoded-scene013-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Diane_Parry_vs._Marta_Kostyuk_Round_3_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Diane_Parry_vs._Marta_Kostyuk_Round_3_reencoded-scene005-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Diane_Parry_vs._Marta_Kostyuk_Round_3_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Diane_Parry_vs._Marta_Kostyuk_Round_3_reencoded-scene010-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene006-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene008-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene009-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene014-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene014-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene016-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene022-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene023-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene026-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene028-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Iga_Swiatek_reencoded-scene035-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene001-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene002-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene003-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene003-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene008-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene008-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene011-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene013-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene016-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene019-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene020-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ekaterina_Alexandrova_vs._Laura_Siegemund_reencoded-scene023-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elena_Rybakina_vs._Marketa_Vondrousova_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elena_Rybakina_vs._Marketa_Vondrousova_reencoded-scene001-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elena_Rybakina_vs._Marketa_Vondrousova_reencoded-scene003-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elise_Mertens_vs._Cristina_Bucsa_Round_3_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elise_Mertens_vs._Cristina_Bucsa_Round_3_reencoded-scene000-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elise_Mertens_vs._Cristina_Bucsa_Round_3_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elise_Mertens_vs._Cristina_Bucsa_Round_3_reencoded-scene003-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Elise_Mertens_vs._Cristina_Bucsa_Round_3_reencoded-scene003-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Emma_Navarro_vs._Barbora_Krejcikova_Round_3_reencoded-scene006-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Emma_Navarro_vs._Barbora_Krejcikova_Round_3_reencoded-scene008-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Emma_Navarro_vs._Barbora_Krejcikova_Round_3_reencoded-scene008-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene005-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene005-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene008-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene008-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene013-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene016-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene021-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene024-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene027-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Alex_de_Minaur_reencoded-scene030-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene001-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene007-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene007-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene018-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene020-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene021-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Felix_Auger-Aliassime_vs._Andrey_Rublev_reencoded-scene024-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Frances_Tiafoe_vs._Jan-Lennard_Struff_Round_3_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Frances_Tiafoe_vs._Jan-Lennard_Struff_Round_3_reencoded-scene003-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Frances_Tiafoe_vs._Jan-Lennard_Struff_Round_3_reencoded-scene015-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Frances_Tiafoe_vs._Jan-Lennard_Struff_Round_3_reencoded-scene018-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ivan_Ivanov_vs._Alexander_Vasilev_reencoded-scene003-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ivan_Ivanov_vs._Alexander_Vasilev_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Ivan_Ivanov_vs._Alexander_Vasilev_reencoded-scene010-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene000-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene009-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene009-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene020-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Alexander_Bublik_reencoded-scene020-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene005-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene006-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene016-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene016-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene023-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene025-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene028-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene028-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene030-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Carlos_Alcaraz_reencoded-scene034-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene004-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene008-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene008-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene023-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Denis_Shapovalov_reencoded-scene023-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene000-002/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene001-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene002-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene007-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene009-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene010-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene010-001/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene012-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Felix_Auger-Aliassime_reencoded-scene017-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Lorenzo_Musetti_reencoded-scene000-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Lorenzo_Musetti_reencoded-scene004-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Lorenzo_Musetti_reencoded-scene015-000/mlib_part_00000.pth"
+    weight: 1.0
+  - file : "../../data/motion_lib_retarget_v2/Jannik_Sinner_vs._Lorenzo_Musetti_reencoded-scene015-001/mlib_part_00000.pth"
+    weight: 1.0

@@ -21,7 +21,7 @@ env:
   terminationBodyHeight: -0.5
   terminationHeadHeight: 0.6
   enableEarlyTermination: True
-  motion_file: embodied_pose/cfg/tennis_motion_lib_2_training.yaml
+  motion_file: embodied_pose/cfg/tennis_motion_lib_3_training.yaml
   # motion_file: embodied_pose/cfg/tennis_motion_lib_2_export.yaml # only for exporting. the data was not trained on this. 
   residual_force_scale: 31.85
   context_length: 32
@@ -114,20 +114,31 @@ params:
 
   config:
     pretrained_model_cp: results/amass_im/models/Humanoid_latest.pth
-    name: tennis_motion_2
+    name: tennis_motion_3
     env_name: rlgpu
     multi_gpu: False
     ppo: True
     mixed_precision: False
     normalize_input: False
     normalize_value: True
+    # Freeze statistics during rollout/PPO; pool unique observations afterward.
+    # Keep the checkpoint's full prior count and cumulative averaging (no EMA).
+    observation_normalization:
+      update_timing: after_ppo
+      averaging: cumulative
     reward_shaper:
       scale_value: 1
     normalize_advantage: True
     gamma: 0.99
     tau: 0.95
     learning_rate: 1e-6
-    lr_schedule: constant
+    # Absolute epochs: resume with --resume --checkpoint latest.
+    lr_schedule: piecewise_linear
+    lr_schedule_points:
+      - [7800, 1e-6]
+      - [8000, 5e-6]   # 200-epoch warmup
+      - [10000, 5e-6]  # hold
+      - [11000, 1e-6]  # linear decay; hold this LR through max_epochs
     score_to_win: 20000
     max_epochs: 12000
     save_best_after: 50
