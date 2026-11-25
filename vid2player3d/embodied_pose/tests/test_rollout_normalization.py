@@ -38,6 +38,54 @@ class RolloutNormalizationTests(unittest.TestCase):
         self.assertEqual(int(norm.n), int(old['n']) + len(x))
         self.assertEqual(set(norm.state_dict()), set(old))
 
+    def test_frozen_applies_checkpoint_statistics_while_policy_trains(self):
+        norm = self.norm()
+        norm.mean.copy_(torch.tensor([1., -2.]))
+        norm.var.copy_(torch.tensor([4., 9.]))
+        norm.std.copy_(torch.tensor([2., 3.]))
+        adapter = build_rollout_normalization(norm, {'update_timing': 'frozen'})
+        saved = {key: value.clone() for key, value in norm.state_dict().items()}
+        actor = torch.nn.Linear(2, 1)
+        initial_weight = actor.weight.detach().clone()
+        optimizer = torch.optim.SGD(actor.parameters(), lr=.01)
+        x = torch.tensor([[3., 4.], [5., 7.]])
+        expected = ((x - saved['mean']) / (saved['std'] + 1e-8)).clamp(-5, 5)
+        def unexpected_policy(_):
+            self.fail('frozen mode must not run normalization policy probes')
+        for _ in range(3):
+            adapter.begin()
+            adapter.observe(x)
+            for _ in range(6):
+                norm.train()
+                normalized = norm(x)
+                self.assertTrue(torch.equal(normalized, expected))
+                optimizer.zero_grad()
+                actor(normalized).square().mean().backward()
+                optimizer.step()
+            self.assertEqual(adapter.commit(unexpected_policy), {'normalization/update_fraction': 0.})
+            self.assertTrue(torch.equal(norm.eval()(x), expected))
+        self.assertFalse(torch.equal(actor.weight, initial_weight))
+        for key, value in saved.items():
+            self.assertTrue(torch.equal(norm.state_dict()[key], value), key)
+
+    def test_frozen_resume_and_invalid_configuration(self):
+        restored = RunningNorm(2)
+        adapter = build_rollout_normalization(restored, {'update_timing': 'frozen'})
+        with self.assertRaisesRegex(ValueError, 'initialized observation statistics'):
+            adapter.begin()
+        # Runner restores a checkpoint after constructing the normalization adapter.
+        restored.load_state_dict(self.norm().state_dict(), strict=True)
+        adapter.begin()
+        old_count = restored.n.clone()
+        restored.train()(torch.ones(4, 2))
+        self.assertTrue(torch.equal(restored.n, old_count))
+        self.assertFalse(restored.update_on_forward)
+        with self.assertRaises(ValueError):
+            build_rollout_normalization(None, {'update_timing': 'frozen'})
+        for extra in ({'averaging': 'ema'}, {'rate': 0.}, {'mode': 'legacy'}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                build_rollout_normalization(self.norm(), dict(update_timing='frozen', **extra))
+
     def test_frozen_during_rollout_and_repeated_ppo_forwards(self):
         norm = self.norm()
         adapter = RolloutNormalization(norm)
@@ -171,7 +219,7 @@ class RolloutNormalizationTests(unittest.TestCase):
                 self.assertTrue(torch.equal(new_norm.state_dict()[key], value))
 
     def test_config_separates_timing_and_averaging(self):
-        cfg = yaml.safe_load((PROJECT/'embodied_pose/cfg/tennis_im_training_2.yaml').read_text())
+        cfg = yaml.safe_load((PROJECT/'embodied_pose/cfg/tennis_im_training_3.yaml').read_text())
         settings = cfg['params']['config']
         self.assertNotIn('pretrained_running_obs_count', settings)
         self.assertEqual(settings['observation_normalization'], {
@@ -199,7 +247,7 @@ class RolloutNormalizationTests(unittest.TestCase):
         self.assertEqual(a['pretrained_model_cp'], b['pretrained_model_cp'])
         self.assertNotEqual(a['name'], b['name'])
         self.assertNotIn('checkpoint_epochs', b)
-        self.assertEqual(b['max_epochs'], 400)
+        self.assertEqual(b['max_epochs'], 800)
         self.assertGreater(b['save_frequency'], 0)
 
 

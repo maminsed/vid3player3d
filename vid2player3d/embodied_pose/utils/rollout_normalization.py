@@ -1,4 +1,4 @@
-"""Update observation moments after PPO, using cumulative or guarded EMA averaging."""
+"""Freeze observation moments or update them after PPO with cumulative/EMA averaging."""
 import math
 
 import torch
@@ -18,13 +18,17 @@ def build_rollout_normalization(normalizer, config, *, multi_gpu=False, is_rnn=F
         config['update_timing'] = 'after_ppo' if mode == 'rollout_ema' else 'forward'
         config['averaging'] = 'ema' if mode == 'rollout_ema' else 'cumulative'
     timing = config.pop('update_timing', 'forward')
+    if timing == 'frozen':
+        if config:
+            raise ValueError('frozen normalization does not use averaging or update settings')
+        return FrozenNormalization(normalizer)
     averaging = config.pop('averaging', 'cumulative')
     if timing == 'forward':
         if averaging != 'cumulative' or config:
             raise ValueError('forward normalization supports only legacy cumulative averaging')
         return None
     if timing != 'after_ppo':
-        raise ValueError('observation_normalization.update_timing must be forward or after_ppo')
+        raise ValueError('observation_normalization.update_timing must be forward, after_ppo, or frozen')
     if not isinstance(normalizer, RunningNorm):
         raise ValueError('after_ppo normalization requires use_running_obs and running_obs_type: ours')
     if multi_gpu or is_rnn:
@@ -32,6 +36,27 @@ def build_rollout_normalization(normalizer, config, *, multi_gpu=False, is_rnn=F
     if averaging == 'cumulative' and config:
         raise ValueError('cumulative averaging does not use EMA rates or policy-drift limits')
     return RolloutNormalization(normalizer, averaging=averaging, **config)
+
+
+class FrozenNormalization:
+    """Keep applying checkpoint moments without collecting or updating statistics."""
+
+    def __init__(self, normalizer):
+        if not isinstance(normalizer, RunningNorm):
+            raise ValueError('frozen normalization requires use_running_obs and running_obs_type: ours')
+        # Resume restores buffers after agent construction; validate at epoch start.
+        self.normalizer = normalizer
+        normalizer.update_on_forward = False
+
+    def begin(self):
+        if self.normalizer.n.item() <= 0:
+            raise ValueError('frozen normalization requires initialized observation statistics from a checkpoint')
+
+    def observe(self, observations):
+        pass
+
+    def commit(self, policy=None):
+        return {'normalization/update_fraction': 0.}
 
 
 class RolloutNormalization:

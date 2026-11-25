@@ -20,7 +20,7 @@ from rl_games.algos_torch.running_mean_std import RunningMeanStd
 from rl_games.common.schedulers import IdentityScheduler
 
 
-CONFIG = Path(__file__).resolve().parents[1] / 'cfg' / 'tennis_im_training_2.yaml'
+CONFIG = Path(__file__).resolve().parents[1] / 'cfg' / 'tennis_im_training_3.yaml'
 
 
 class LearningRateResumeTests(unittest.TestCase):

@@ -113,7 +113,7 @@ params:
 
   config:
     # --checkpoint base loads this model, independent of the testing cfg's output directory.
-    pretrained_model_cp: output/tennis_im_training_2/models/tennis_motion_3_latest.pth
+    pretrained_model_cp: output/tennis_im_training_3/models/tennis_motion_3_latest.pth
     name: tennis_motion_2
     env_name: rlgpu
     player:
