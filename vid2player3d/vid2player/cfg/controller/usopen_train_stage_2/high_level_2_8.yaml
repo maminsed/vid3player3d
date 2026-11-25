@@ -87,7 +87,7 @@ env:
       normal_inertia: 0.01349
 
     reward_type: return_curriculum
-    reward_weights: {pos: 0.0, contact: 0.5, forward: 2.0, net: 0.0, court: 0.0, target: 0.0, vertical: 0.0, clean_contact: 0.5, contact_angle: 0.0, orientation: 0.5}
+    reward_weights: {pos: 0.0, contact: 0.5, forward: 0.5, net: 1.0, court: 0.0, target: 1.0, vertical: 0.0, clean_contact: 0.5, contact_angle: 0.0, orientation: 0.5}
     reward_scales: {pos: 5.0, phase: 5.0, court: 0.02, target: 0.005}
     return_curriculum:
       # Forward velocity reward setting
@@ -139,10 +139,22 @@ env:
           segments:
             - {start: 0.25, end: 1.0, start_frame: 0, end_frame: 13107200}  # 0-100; hold to 550.
             - {start: 1.0, end: 0.5, start_frame: 72089600, end_frame: 85196800}  # 550-650; retain a hit incentive.
-        forward: {start: 0.0, end: 2.0, start_frame: 1310720, end_frame: 13107200}  # 10-100, then hold.
+        forward: 
+          segments:
+            - {start: 0.0, end: 2.0, start_frame: 1310720, end_frame: 13107200}  # 10-100
+            - {start: 2.0, end: 0.5, start_frame: 111411200, end_frame: 124518400} # 850 - 950
         clean_contact: {start: 0.0, end: 0.5, start_frame: 0, end_frame: 13107200}  # 0-100, then hold.
-        orientation: {start: 0.0, end: 0.5, start_frame: 58982400, end_frame: 62259200}  # 450-475, then hold.
-      # Keep placement rewards off; hold final weights through epoch 850.
+        orientation: 
+          segments:
+            - {start: 0.0, end: 0.5, start_frame: 58982400, end_frame: 62259200}  # 450-475, then hold.
+            - {start: 0.5, end: 0.1, start_frame: 137625600, end_frame: 144179200}  # 1050-1100, then hold.
+
+        net: {start: 0.0, end: 1.0, start_frame: 117964800, end_frame: 124518400} # 900-950
+        # court: {start: 0.0, end: 1.0, start_frame: 131072000, end_frame: 137625600} # 1000-1050
+        target: {start: 0.0, end: 1.0, start_frame: 137625600, end_frame: 144179200} # 1050-1100
+
+          
+
       scales_schedule: {}
     ball_traj_out_x_file: data/ball_traj/usopen_v2/ball_traj_out_x.npy
     ball_traj_out_y_file: data/ball_traj/usopen_v2/ball_traj_out_y.npy
@@ -266,7 +278,7 @@ params:
     learning_rate: 2e-5
     lr_schedule: constant
     score_to_win: 20000
-    max_epochs: 850
+    max_epochs: 1400
     save_best_after: 100
     save_frequency: 50
     print_stats: True
