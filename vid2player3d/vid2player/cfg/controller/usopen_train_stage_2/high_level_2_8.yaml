@@ -1,5 +1,5 @@
 # From vid2player3d: PYTHONPATH=..:. python vid2player/run.py --cfg usopen_train_stage_2/high_level_2_8 --headless
-# Start from stage 1_7 epoch 1000; resume 2_8 through epoch 1600.
+# Start from stage 1_7 epoch 1000; resume 2_8 through epoch 2000.
 name: PhysicsMVAEController
 test_name: MVAEControllerVis
 env: 
@@ -87,7 +87,7 @@ env:
       normal_inertia: 0.01349
 
     reward_type: return_curriculum
-    reward_weights: {pos: 0.0, contact: 0.5, forward: 0.0, net: 1.0, court: 0.0, target: 1.0, vertical: 0.0, clean_contact: 0.75, contact_angle: 0.0, orientation: 0.5}
+    reward_weights: {pos: 0.0, contact: 0.0, forward: 0.0, net: 1.0, court: 0.0, target: 1.0, vertical: 0.0, clean_contact: 0.0, contact_angle: 0.0, orientation: 0.1}
     reward_scales: {pos: 5.0, phase: 5.0, court: 0.02, target: 0.005}
     return_curriculum:
       # Forward velocity reward setting
@@ -138,7 +138,8 @@ env:
         contact:
           segments:
             - {start: 0.25, end: 1.0, start_frame: 0, end_frame: 13107200}  # 0-100; hold to 550.
-            - {start: 1.0, end: 0.5, start_frame: 72089600, end_frame: 85196800}  # 550-650; retain a hit incentive.
+            - {start: 1.0, end: 0.5, start_frame: 72089600, end_frame: 85196800}  # 550-650;
+            - {start: 0.5, end: 0.0, start_frame: 209715200, end_frame: 235929600}  # 1600-1800; 
         forward: 
           segments:
             - {start: 0.0, end: 2.0, start_frame: 1310720, end_frame: 13107200}  # 10-100
@@ -148,6 +149,7 @@ env:
           segments:
             - {start: 0.0, end: 0.5, start_frame: 0, end_frame: 13107200} # 0-100
             - {start: 0.5, end: 0.75, start_frame: 183500800, end_frame: 190054400} # 1400-1450
+            - {start: 0.75, end: 0.0, start_frame: 209715200, end_frame: 235929600} # 1600-1800
         orientation: 
           segments:
             - {start: 0.0, end: 0.5, start_frame: 58982400, end_frame: 62259200}  # 450-475, then hold.
@@ -266,7 +268,7 @@ params:
 
   config:
     name: high_level_2_8
-    description: "Stage 2 from stage 1_7 epoch 1000; preserve reward schedules through epoch 1400, then linearly decay forward 0.5->0 and increase clean contact 0.5->0.75 over 1400-1450; hold through 1600. Retain net/target weight 1.0, contact 0.5, and scheduled orientation endpoint 0.1; 2_7 action scales throughout."
+    description: "Stage 2 from stage 1_7 epoch 1000; preserve reward schedules through epoch 1600, then linearly decay contact 0.5->0 and clean contact 0.75->0 over 1600-1800; hold through 2000. Retain net/target weight 1.0 and scheduled orientation endpoint 0.1; 2_7 action scales throughout."
     protect_existing_checkpoints: True
     env_name: rlgpu
     multi_gpu: False
@@ -282,7 +284,7 @@ params:
     learning_rate: 2e-5
     lr_schedule: constant
     score_to_win: 20000
-    max_epochs: 1600
+    max_epochs: 2000
     save_best_after: 100
     save_frequency: 50
     print_stats: True
