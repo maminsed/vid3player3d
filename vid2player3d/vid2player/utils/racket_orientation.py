@@ -16,6 +16,8 @@ from vid2player.utils.racket_diagnostics import rotate_vector_xyzw
 class OrientationSettings:
     gate_mode: str = 'racket_distance'
     score_mode: str = 'positive'
+    face_mode: str = 'unsigned'
+    wrong_face_scale: float = 1.
     angle_tolerance_deg: float = 30.
     angle_falloff_deg: float = 60.
     angle_zero_deg: float = 60.
@@ -50,11 +52,19 @@ def resolve_orientation(config=None):
         raise ValueError('orientation.gate_mode must be racket_distance or player_reach')
     if result.score_mode not in ('positive', 'signed'):
         raise ValueError('orientation.score_mode must be positive or signed')
+    if result.face_mode not in ('unsigned', 'lateral'):
+        raise ValueError('orientation.face_mode must be unsigned or lateral')
+    if result.face_mode == 'lateral' and result.gate_mode != 'player_reach':
+        raise ValueError('Lateral face selection requires player_reach')
     for name, value in vars(result).items():
-        if name in ('gate_mode', 'score_mode'):
+        if name in ('gate_mode', 'score_mode', 'face_mode'):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError('orientation.' + name + ' must be finite and numeric')
+        if name == 'wrong_face_scale':
+            if not -1 <= value <= 1:
+                raise ValueError('orientation.wrong_face_scale must be in [-1,1]')
+            continue
         if value < 0 and name in ('angle_tolerance_deg', 'full_credit_before_s', 'full_credit_after_s'):
             raise ValueError('orientation.' + name + ' must be nonnegative')
         if value <= 0 and name not in ('angle_tolerance_deg', 'full_credit_before_s',
@@ -89,6 +99,11 @@ class RacketOrientationReward:
     Integrate against the time window's area, with a .5 absolute preparation cap.
     First accepted impact contributes in [-.5,.5] in signed mode. Misses receive
     preparation feedback too, independently of clean contact.
+
+    Opt-in lateral face selection freezes the court-relative stroke at the
+    opportunity lock. On the wrong face, wrong_face_scale multiplies the
+    nonnegative plane score: -1 penalizes, 0 withholds credit, +1 restores
+    positive credit. Unknown/centerline strokes keep the unsigned score.
     """
     def __init__(self, count, device, settings, geometry, ball_radius, dt):
         self.settings = resolve_orientation(settings)
@@ -116,6 +131,16 @@ class RacketOrientationReward:
         self.active_steps = torch.zeros(count, device=device)
         self.last_time_gate = torch.zeros(count, device=device)
         self.last_reach_gate = torch.zeros(count, device=device)
+        # Current asset convention: +normal is the right-handed backhand face.
+        # Court +X is right when facing the opponent (+Y). Centerline +/-10 cm
+        # remains unresolved and receives the archived unsigned-plane score.
+        self.stroke = torch.zeros(count, device=device, dtype=torch.long)  # 0 unknown, 1 FH, 2 BH
+        self.face_sign = torch.zeros(count, device=device)
+        self.contact_alignment = torch.zeros(count, device=device)
+        self.contact_plane_score = torch.zeros(count, device=device)
+        self.preparation_face_steps = torch.zeros(count, device=device)
+        self.preparation_wrong_steps = torch.zeros(count, device=device)
+        self.contact_lateral_crossed = torch.zeros(count, device=device, dtype=torch.bool)
 
     def reset(self, ids):
         self.preparation_paid[ids] = self.contact_score[ids] = 0
@@ -126,11 +151,14 @@ class RacketOrientationReward:
         self.opportunity_valid[ids] = self.locked[ids] = False
         for buffer in (self.start, self.end, self.now, self.preparation_total,
                        self.impact_total, self.impact_angle, self.active_steps,
-                       self.last_time_gate, self.last_reach_gate):
+                       self.last_time_gate, self.last_reach_gate, self.stroke, self.face_sign,
+                       self.contact_alignment, self.contact_plane_score,
+                       self.preparation_face_steps, self.preparation_wrong_steps,
+                       self.contact_lateral_crossed):
             buffer[ids] = 0
 
     def prepare(self, eta, valid, position, target, attempting, contact, *, root=None,
-                root_velocity=None, trajectory=None, clock=None, ball_position=None, loaded=None):
+                root_velocity=None, trajectory=None, clock=None, ball_position=None, loaded=None, righthand=True):
         """Cache pre-action prediction; keep the actual post-step pose for scoring."""
         self.eta.copy_(eta)
         self.valid.copy_(valid & attempting & ~contact & ~self.contact_seen)
@@ -142,8 +170,21 @@ class RacketOrientationReward:
             if any(value is None for value in (root, root_velocity, trajectory, clock, ball_position, loaded)):
                 raise ValueError('Player-reach orientation requires root state and the paired incoming preview')
             self.root.copy_(root)
+            was_locked = self.locked.clone()
             self._prepare_opportunity(trajectory, clock, root_velocity, ball_position,
                                       loaded & attempting & ~contact & ~self.contact_seen)
+            if self.settings.face_mode == 'lateral':
+                select = self.locked & ~was_locked
+                lateral = self.position[:, 0] - self.root[:, 0]
+                hand = torch.as_tensor(righthand, device=self.root.device, dtype=torch.bool)
+                forehand = (lateral > 0) == hand
+                stroke = torch.where(forehand, 1, 2)
+                stroke = torch.where(lateral.abs() > .10, stroke, 0)
+                self.stroke.copy_(torch.where(select, stroke, self.stroke))
+                # Mirror the selected physical face for left-handed players.
+                sign = torch.where(forehand == hand, -1., 1.)
+                sign = torch.where(stroke != 0, sign, 0.)
+                self.face_sign.copy_(torch.where(select, sign, self.face_sign))
 
     def _prepare_opportunity(self, trajectory, clock, root_velocity, ball_position, live):
         """Select the first contiguous reachable interval, then lock before its entry."""
@@ -192,7 +233,7 @@ class RacketOrientationReward:
         self.contact_score.zero_()
         self.contact_now.zero_()
 
-    def angle_error(self, racket, ball, intercept):
+    def _alignment(self, racket, ball, intercept):
         s = self.settings
         target = self.target.clone()
         target[:, 2] += self.ball_radius
@@ -201,15 +242,18 @@ class RacketOrientationReward:
         impulse = outgoing - ball[:, 7:10]
         speed = impulse.norm(dim=-1)
         normal = rotate_vector_xyzw(racket[:, 3:7], self.normal)
-        cosine = ((normal * impulse).sum(-1).abs() / speed.clamp_min(1e-8)).clamp(0, 1)
-        angle = torch.acos(cosine) * (180 / math.pi)
+        cosine = ((normal * impulse).sum(-1) / speed.clamp_min(1e-8)).clamp(-1, 1)
         finite = (torch.isfinite(racket).all(-1) & torch.isfinite(ball).all(-1)
                   & torch.isfinite(intercept).all(-1) & torch.isfinite(target).all(-1)
                   & (speed > 1e-6) & (outgoing[:, 1] > 0))
-        return angle, finite
+        return cosine, finite
 
-    def score(self, racket, ball, intercept):
-        angle, finite = self.angle_error(racket, ball, intercept)
+    def angle_error(self, racket, ball, intercept):
+        # Keep the archived plane-angle diagnostic for comparison across runs.
+        cosine, finite = self._alignment(racket, ball, intercept)
+        return torch.acos(cosine.abs()) * (180 / math.pi), finite
+
+    def _plane_score(self, angle):
         s = self.settings
         if s.score_mode == 'signed':
             positive = 1 - smoothstep((angle - s.angle_tolerance_deg) / (s.angle_zero_deg - s.angle_tolerance_deg))
@@ -217,6 +261,16 @@ class RacketOrientationReward:
             result = positive - negative
         else:
             result = (1 - (angle - s.angle_tolerance_deg).clamp_min(0) / s.angle_falloff_deg).clamp(0, 1)
+        return result
+
+    def score(self, racket, ball, intercept):
+        cosine, finite = self._alignment(racket, ball, intercept)
+        result = self._plane_score(torch.acos(cosine.abs()) * (180 / math.pi))
+        if self.settings.face_mode == 'lateral':
+            wrong = (self.face_sign != 0) & (self.face_sign * cosine < 0)
+            # Scale the nonnegative plane score on the wrong face. This keeps
+            # score_mode=signed from turning a wrong-face penalty into a bonus.
+            result = torch.where(wrong, result.clamp_min(0) * self.settings.wrong_face_scale, result)
         return torch.where(finite, torch.nan_to_num(result), torch.zeros_like(result))
 
     def record_contact(self, accepted, ball_pre, racket_pre):
@@ -227,6 +281,12 @@ class RacketOrientationReward:
         self.contact_seen |= first
         angle, finite = self.angle_error(racket_pre, ball_pre, ball_pre[:, :3])
         self.impact_angle.copy_(torch.where(first & finite, angle, self.impact_angle))
+        if self.settings.face_mode == 'lateral':
+            cosine, _ = self._alignment(racket_pre, ball_pre, ball_pre[:, :3])
+            self.contact_alignment.copy_(torch.where(first & finite, self.face_sign * cosine, self.contact_alignment))
+            self.contact_plane_score.copy_(torch.where(first & finite, self._plane_score(angle), self.contact_plane_score))
+            crossed = (self.position[:, 0] - self.root[:, 0]) * self.face_sign > .10
+            self.contact_lateral_crossed |= first & (self.face_sign != 0) & crossed
 
     def step(self, racket, ball):
         s = self.settings
@@ -260,6 +320,12 @@ class RacketOrientationReward:
         # Spend an absolute budget: alternating signs cannot replenish it.
         self.preparation_paid += preparation.abs()
         self.preparation_total += preparation
+        if s.face_mode == 'lateral':
+            cosine, finite = self._alignment(racket, ball, self.position)
+            active = (self.valid & ~self.contact_seen & finite & (self.face_sign != 0)
+                      & (time_gate > 0) & (distance_gate > 0))
+            self.preparation_face_steps += active.float()
+            self.preparation_wrong_steps += (active & (self.face_sign * cosine < 0)).float()
         self.active_steps += (self.valid & ~self.contact_seen & (time_gate > 0) & (distance_gate > 0)).float()
         impact = .5 * self.contact_score * self.contact_now
         self.impact_total += impact
@@ -269,10 +335,29 @@ class RacketOrientationReward:
 
     def stats(self, completed):
         contacts = completed & self.contact_seen
-        return {'return_orientation_preparation_sum': self.preparation_total[completed].sum(),
+        result = {'return_orientation_preparation_sum': self.preparation_total[completed].sum(),
                 'return_orientation_impact_sum': self.impact_total[completed].sum(),
                 'return_orientation_contact_score_sum': (2 * self.impact_total[contacts]).sum(),
                 'return_orientation_contact_angle_sum': self.impact_angle[contacts].sum(),
                 'return_orientation_contacts': contacts.sum(),
                 'return_orientation_active_steps': self.active_steps[completed].sum(),
                 'return_orientation_opportunities': (completed & self.opportunity_valid).sum()}
+        if self.settings.face_mode == 'lateral':
+            classified = contacts & (self.face_sign != 0)
+            result.update({
+                'orientation_face_shots': completed.sum(),
+                'orientation_face_classified_shots': (completed & (self.stroke != 0)).sum(),
+                'orientation_face_contacts': classified.sum(),
+                'orientation_face_wrong_contacts': (classified & (self.contact_alignment < 0)).sum(),
+                'orientation_face_alignment_sum': self.contact_alignment[classified].sum(),
+                'orientation_face_plane_score_sum': self.contact_plane_score[classified].sum(),
+                'orientation_face_score_sum': (2 * self.impact_total[classified]).sum(),
+                'orientation_face_crossed_contacts': (classified & self.contact_lateral_crossed).sum(),
+                'orientation_face_active_steps': self.preparation_face_steps[completed].sum(),
+                'orientation_face_wrong_steps': self.preparation_wrong_steps[completed].sum(),
+            })
+            for name, stroke in (('forehand', 1), ('backhand', 2)):
+                mask = classified & (self.stroke == stroke)
+                result['orientation_face_' + name + '_contacts'] = mask.sum()
+                result['orientation_face_' + name + '_wrong_contacts'] = (mask & (self.contact_alignment < 0)).sum()
+        return result

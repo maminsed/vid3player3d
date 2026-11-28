@@ -259,6 +259,9 @@ def orientation_metrics(task):
               & (helper.last_reach_gate > 0))
     return {'orientation_prediction_valid': bool(helper.valid[0].item()),
             'orientation_window_locked': bool(helper.locked[0].item()),
+            'orientation_intended_stroke': int(helper.stroke[0].item()),
+            'orientation_intended_face_sign': _number(helper.face_sign[0].item()),
+            'orientation_contact_alignment': _number(helper.contact_alignment[0].item()) if helper.contact_seen[0] and helper.face_sign[0] != 0 else None,
             'orientation_interval_start_s': _number(helper.start[0].item()) if chosen else None,
             'orientation_interval_end_s': _number(helper.end[0].item()) if chosen else None,
             'orientation_time_gate': _number(helper.last_time_gate[0].item()),

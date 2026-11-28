@@ -498,4 +498,23 @@ def summarize_task_stats(totals):
     ):
         if numerator in values and values.get(denominator, 0) > 0:
             result['return/' + name] = values[numerator] / values[denominator]
+    # Separate TensorBoard group; aggregate counts before taking ratios.
+    for name, numerator, denominator in (
+        ('classified_shot_rate', 'classified_shots', 'shots'),
+        ('wrong_face_contact_rate', 'wrong_contacts', 'contacts'),
+        ('intended_alignment_at_contact', 'alignment_sum', 'contacts'),
+        ('plane_score_at_contact', 'plane_score_sum', 'contacts'),
+        ('face_score_at_contact', 'score_sum', 'contacts'),
+        ('lateral_crossover_contact_rate', 'crossed_contacts', 'contacts'),
+        ('wrong_face_preparation_rate', 'wrong_steps', 'active_steps'),
+        ('forehand_wrong_face_contact_rate', 'forehand_wrong_contacts', 'forehand_contacts'),
+        ('backhand_wrong_face_contact_rate', 'backhand_wrong_contacts', 'backhand_contacts'),
+    ):
+        num, den = 'orientation_face_' + numerator, 'orientation_face_' + denominator
+        if num in values and values.get(den, 0) > 0:
+            result['orientation_face/' + name] = values[num] / values[den]
+    for name in ('contacts', 'forehand_contacts', 'backhand_contacts', 'active_steps'):
+        key = 'orientation_face_' + name
+        if key in values:
+            result['orientation_face/' + name] = values[key]
     return result

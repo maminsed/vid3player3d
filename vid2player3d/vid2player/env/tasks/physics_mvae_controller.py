@@ -312,7 +312,8 @@ class PhysicsMVAEController():
                 window.eta, window.valid, window.position, self._target_bounce_pos,
                 self._tar_action == 1, self._physics_player.task._has_racket_ball_contact,
                 root=self._root_pos, root_velocity=self._root_vel, trajectory=window.trajectory,
-                clock=self._tar_time, ball_position=self._ball_pos, loaded=window.loaded)
+                clock=self._tar_time, ball_position=self._ball_pos, loaded=window.loaded,
+                righthand=self.cfg_v2p.get('righthand', True))
         self._mvae_actions = actions[:, :self._num_mvae_action].clone() * \
             self.cfg_v2p.get('vae_action_scale', 1.0)
         

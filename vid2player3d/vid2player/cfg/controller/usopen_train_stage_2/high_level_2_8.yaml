@@ -109,6 +109,10 @@ env:
       orientation:
         gate_mode: player_reach
         score_mode: positive
+        # Lock stroke from contact-point X relative to root at preparation entry.
+        # +/-10 cm centerline stays unsigned; current asset: +normal BH, -normal FH.
+        face_mode: lateral  # Default unsigned preserves archived configs.
+        wrong_face_scale: 0.0  # [-1,1] x positive plane score: penalty / zero / credit.
         angle_tolerance_deg: 30.0
         angle_falloff_deg: 60.0
         preparation_s: 0.35
@@ -284,7 +288,7 @@ params:
     learning_rate: 2e-5
     lr_schedule: constant
     score_to_win: 20000
-    max_epochs: 2000
+    max_epochs: 2200
     save_best_after: 100
     save_frequency: 50
     print_stats: True
