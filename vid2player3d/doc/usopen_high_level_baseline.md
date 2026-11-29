@@ -91,10 +91,9 @@ PYTHONPATH=. python vid2player/run.py --cfg usopen_train_stage_1 \
 
 One environment launches one ball, with no timed relaunch. Evaluation does not
 train or update weights. It strictly loads the explicit checkpoint and observation
-normalization. Rendering uses the same centered rear camera as MVAE reconstruction:
-eye `[0,-28,9]`, target `[0,-1,0]`, vertical field of view 45 degrees, image 768x720.
-There is one view, no inset, and no saved screenshots. Rendering is CPU/PIL/ffmpeg
-with no display server; IsaacGym physics still needs the configured GPU.
+normalization. The court overview uses CPU/PIL/ffmpeg rendering at 768x720.
+A separate shot close-up uses PyTorch3D on the requested RL device. Neither video
+requires a display server, and recording does not change simulation timesteps.
 
 Omit `--headless` to also open the native Isaac Gym physics viewer. Evaluation
 still writes the same artifacts. See [SSH viewer notes](ssh_viewer.md) for the
@@ -118,10 +117,24 @@ Left/right denote court X, not forehand/backhand. Optional `--eval_ball_x` and `
 Stage 1 rewards proximity and does not reward that return target.
 
 The output directory must be new; omitting `--eval_output` generates a timestamped
-folder under `out/controller_eval/`. Each completed run saves exactly four files:
+folder under `out/controller_eval/`. Each completed run saves five files:
 
 - `video.mp4`: fixed court view, simulated skeleton/racket/ball, and top-left metrics,
   including predicted phase, target phase (radians), phase reward factor and swing type.
+- `shot_closeup.mp4`: a fixed sideline view of the full simulated body, hands and
+  racket, from 0.5 seconds before through 0.5 seconds after contact. Misses show
+  closest approach instead. Every recorded physics pose is retained at 4× slower
+  playback (15 fps with the usual 60 Hz physics sampling). The top-left overlay
+  shows original physics frame, control step, zero-based physics interval and
+  simulation time, for comparison with the court video and metrics. Physics frame
+  zero is the initial pre-step pose; subsequent frames are post-physics-step poses.
+  The camera looks horizontally along court X from the hitting-side sideline,
+  without a frontal angle or rotation following the player's shoulders. It fits
+  the full body, including legs and feet, and racket over the central ±0.15 seconds
+  and stays fixed; follow-through may
+  leave the frame. Rendering uses PyTorch3D on `--rl_device` without a display.
+  Explicit CUDA requests fail if CUDA/the selected device/renderer is unavailable;
+  CPU rendering requires `--rl_device cpu`. Export runs after the rollout.
 - `metrics.png`: four panels: step reward, predicted/target phase, phase factor
   with the incoming-ball attempt mask, and interception window/preset gate (or
   ball–racket distance for configs without interception prediction). Total reward
@@ -130,6 +143,7 @@ folder under `out/controller_eval/`. Each completed run saves exactly four files
   rewards and regularization losses remain in `rollout.npz`.
 - `evaluation_config.json`: checkpoint, effective configs, seed, camera, requested
   ball coordinates, selected launch row, desired return target, and final results.
+  `shot_closeup` records the camera, renderer, playback rate and frame/time mapping.
 - `rollout.npz`: actual body/ball/racket positions and policy means per frame, plus
   the selected launch/preview row and numeric per-frame metrics (`metrics` matrix
   with `metric_names` columns). No extra launch file is retained; the simulator's

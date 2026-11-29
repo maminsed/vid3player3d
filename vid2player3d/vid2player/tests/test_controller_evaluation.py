@@ -193,6 +193,7 @@ class ControllerEvaluationTests(unittest.TestCase):
                 seed=None,eval_output=str(root/'eval'),cfg='test',eval_ball='center_low',
                 eval_ball_x=None,eval_ball_height=None,eval_target='center',
                 headless=True,graphics_device_id=0)
+            args.rl_device = 'cpu'
             (root/'policy.pth').write_bytes(b'placeholder')
             configure_eval_args(args)
             self.assertTrue(args.headless and args.test and not args.train)
@@ -238,7 +239,10 @@ class ControllerEvaluationTests(unittest.TestCase):
             with self.subTest(count=count):
                 self.recording_loop(viewer_steps=count)
 
-    def recording_loop(self, viewer_steps=None):
+    def test_closeup_failure_preserves_completed_diagnostics(self):
+        self.recording_loop(export_failure=True)
+
+    def recording_loop(self, viewer_steps=None, export_failure=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);output=root/'eval';output.mkdir()
             model=torch.nn.Linear(1,1)
@@ -333,11 +337,30 @@ class ControllerEvaluationTests(unittest.TestCase):
                 rendered_after_steps.append(len(steps))
                 return render(*args)
             with patch.dict(sys.modules,modules), \
+                 patch('vid2player.utils.shot_closeup.ShotCloseupRenderer') as closeup_type, \
                  patch.object(controller_viewer, 'EvaluationViewer') as viewer_type, \
                  patch.object(CourtRenderer,'render',side_effect=render_frame,autospec=True):
+                physics.humanoid_files = {0: 'fixture.xml'}
+                closeup_type.return_value.export.return_value = {'file': 'shot_closeup.mp4'}
                 viewer_type.return_value.wait_for_step.side_effect = [True] * (viewer_steps or 0) + [False]
-                evaluate_controller(player,args,(output,case,temporary))
-            report=json.loads((output/'evaluation_config.json').read_text())['evaluation_results']
+                if export_failure:
+                    closeup_type.return_value.export.side_effect = RuntimeError('CUDA rasterizer failed')
+                    with self.assertRaisesRegex(RuntimeError, 'evaluation diagnostics are saved'):
+                        evaluate_controller(player,args,(output,case,temporary))
+                else:
+                    evaluate_controller(player,args,(output,case,temporary))
+                self.assertEqual(closeup_type.return_value.export.call_count, 1)
+                export_args = closeup_type.return_value.export.call_args.args
+                self.assertEqual(export_args[0], output/'shot_closeup.mp4')
+                self.assertEqual(len(export_args[1]), 2 * len(steps))
+            saved_config=json.loads((output/'evaluation_config.json').read_text())
+            if export_failure:
+                self.assertEqual(saved_config['shot_closeup']['error'], 'CUDA rasterizer failed')
+                self.assertTrue((output/'metrics.png').is_file())
+                self.assertEqual(cleanups, [True])
+            else:
+                self.assertEqual(saved_config['shot_closeup']['file'], 'shot_closeup.mp4')
+            report=saved_config['evaluation_results']
             data=np.load(output/'rollout.npz')
             if viewer_steps is not None:
                 self.assertEqual(rendered_after_steps, [viewer_steps] * viewer_steps)

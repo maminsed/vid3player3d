@@ -359,8 +359,9 @@ def get_args(benchmark=False):
         args.pipeline = 'cpu'
     args.sim_device = args.rl_device
     if args.use_gpu_pipeline:
-        args.compute_device_id = int(args.rl_device[-1])
-        args.graphics_device_id = int(args.rl_device[-1])
+        requested_index = torch.device(args.rl_device).index
+        args.compute_device_id = 0 if requested_index is None else requested_index
+        args.graphics_device_id = args.compute_device_id
     args.device_id = args.compute_device_id
     args.device = args.sim_device_type if args.use_gpu_pipeline else 'cpu'
 

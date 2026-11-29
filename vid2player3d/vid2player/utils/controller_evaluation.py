@@ -42,6 +42,8 @@ def configure_eval_args(args):
             raise ValueError('Incoming ball coordinates must be finite.')
     if args.eval_ball_height is not None and args.eval_ball_height <= 0:
         raise ValueError('--eval_ball_height must be positive.')
+    from vid2player.utils.shot_closeup import validate_render_device
+    validate_render_device(args.rl_device)
     args.test, args.play, args.train = True, True, False
     args.resume = False
     if args.headless:
@@ -383,6 +385,11 @@ def evaluate_controller(player, args, evaluation):
     player.model.eval()
     task = player.task
     physics = task._physics_player.task
+    from vid2player.utils.shot_closeup import ShotCloseupRenderer
+    closeup = ShotCloseupRenderer(
+        physics.humanoid_files[0],
+        physics.gym.get_asset_rigid_body_names(physics.humanoid_asset),
+        player.device, float(physics._ball_physics.radius))
     if getattr(physics, 'viewer', None) is not None:
         from isaacgym import gymapi
         physics.gym.viewer_camera_look_at(
@@ -623,10 +630,24 @@ def evaluate_controller(player, args, evaluation):
                         **({'physics_' + key: np.stack([sample[key] for sample in physics_samples])
                             for key in physics_samples[0]} if physics_samples else {}),
                         **{key:np.stack([state[key] for state in states]) for key in (states[0] if states else {})})
+    # Persist the standard diagnostics before exporting the secondary view, so
+    # rendering errors cannot discard the completed evaluation's measurements.
     config_path = output/'evaluation_config.json'
     config = json.loads(config_path.read_text())
     config['evaluation_results'] = report
     config_path.write_text(json.dumps(config,indent=2,allow_nan=False)+'\n')
     save_metrics_plot(output/'metrics.png',metrics,fps)
+    print('Saving slow-motion shot close-up...')
+    try:
+        config['shot_closeup'] = closeup.export(
+            output/'shot_closeup.mp4', physics_samples, contact_step, physics.dt,
+            float(physics.sim_params.dt), task.cfg_v2p.get('righthand', True),
+            metrics[contact_step-1]['swing_type'] if contact_step is not None else None)
+    except Exception as error:
+        config['shot_closeup'] = {'file': None, 'error': str(error), 'device': str(player.device)}
+        config_path.write_text(json.dumps(config,indent=2,allow_nan=False)+'\n')
+        raise RuntimeError(f'Shot close-up export failed on {player.device}; '
+                           f'evaluation diagnostics are saved in {output}.') from error
+    config_path.write_text(json.dumps(config,indent=2,allow_nan=False)+'\n')
     print('Saved single-ball evaluation:',output.resolve())
     print('Total reward {:.4f}; contact step {}'.format(cumulative,contact_step))
