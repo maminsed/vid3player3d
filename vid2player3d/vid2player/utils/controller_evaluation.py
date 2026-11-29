@@ -5,6 +5,7 @@ or display server; otherwise evaluation also opens the native physics viewer.
 Simulation and policy inference still use the configured IsaacGym device.
 """
 import json
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,39 @@ TAIL_PRESETS = {
     for level, quantile in [('tail_low', .05), ('tail_high', .95)]
 }
 RETURN_TARGETS = {'left': (-3.,10.,0.), 'center': (0.,10.,0.), 'right': (3.,10.,0.)}
+
+
+def resolve_evaluation_rewards(checkpoint, cfg, cfg_train):
+    """Freeze return schedules at checkpoint age, in training transitions."""
+    from vid2player.utils.reward_schedule import LinearRewardSchedule, PiecewiseRewardSchedule
+
+    task = cfg['env']['vid2player']
+    if task.get('reward_type') != 'return_curriculum':
+        return None
+    training = cfg_train['params']['config']
+    stem = Path(checkpoint).stem
+    match = re.search(r'(?:^|_)epoch_?(\d+)(?=_|$)', stem, re.IGNORECASE)
+    if match:
+        epoch, source = int(match.group(1)), 'checkpoint_filename'
+    elif re.search(r'(?:^|_)latest$', stem, re.IGNORECASE):
+        epoch, source = int(training['max_epochs']), 'max_epochs'
+    else:
+        return {'source': 'configured_fixed_rewards', 'epoch': None, 'frame': None}
+    num_envs = cfg['env'].get('training_num_envs', cfg['env']['numEnvs'])
+    horizon = training['horizon_length']
+    frame = epoch * num_envs * horizon
+    curriculum = task.get('return_curriculum', {})
+    for group in ('weights', 'scales'):
+        destination = task.setdefault('reward_' + group, {})
+        for name, spec in curriculum.get(group + '_schedule', {}).items():
+            if spec.get('enabled', True):
+                schedule_type = PiecewiseRewardSchedule if 'segments' in spec else LinearRewardSchedule
+                destination[name] = schedule_type(
+                    spec, allow_zero=(group == 'weights' or name == 'phase')).value(frame)
+    return {'source': source, 'epoch': epoch, 'frame': frame,
+            'training_num_envs': num_envs, 'horizon_length': horizon,
+            'reward_weights': task.get('reward_weights', {}).copy(),
+            'reward_scales': task.get('reward_scales', {}).copy()}
 
 
 def configure_eval_args(args):
@@ -104,6 +138,7 @@ def select_ball_case(filename, preset='center_mid', x=None, height=None):
 def prepare_evaluation(args, cfg, cfg_train):
     if cfg['name'] not in ('MVAEControllerVis','PhysicsMVAEController') or cfg['env']['vid2player'].get('dual_mode'):
         raise ValueError('Evaluation supports single-player PhysicsMVAEController configs.')
+    reward_progress = resolve_evaluation_rewards(args.eval_checkpoint, cfg, cfg_train)
     rows,case = select_ball_case(cfg['env']['vid2player']['ball_traj_file'],args.eval_ball,
                                 args.eval_ball_x,args.eval_ball_height)
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
@@ -126,6 +161,7 @@ def prepare_evaluation(args, cfg, cfg_train):
                 'camera':{'eye':[0,-28,9],'target':[0,-1,0],'vertical_fov_degrees':45,'size':[768,720]},
                 'protocol':'One fixed single-ball flight, centered root reset, mean policy actions, configured recovery behavior, no timed relaunch.',
                 'launch_data':'rollout.npz:launch_row (temporary simulator input is removed after evaluation)',
+                'reward_schedule':reward_progress,
                 'config':cfg,'training_config':cfg_train}
     (output/'evaluation_config.json').write_text(json.dumps(metadata,indent=2,default=str)+'\n')
     return output,case,temporary

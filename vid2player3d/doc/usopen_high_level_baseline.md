@@ -149,6 +149,18 @@ folder under `out/controller_eval/`. Each completed run saves five files:
   with `metric_names` columns). No extra launch file is retained; the simulator's
   temporary input is cleaned up after the run.
 
+For `--eval_controller` with `reward_type: return_curriculum`, reward weights and
+scales use the epoch in the checkpoint filename (`_epoch00050` or `_epoch_50`).
+`_latest` uses the training config's `max_epochs` (including a `--max_iterations`
+override). Schedule progress is `epoch * training numEnvs * horizon_length`, using
+the YAML training environment count before evaluation switches to one actor.
+Use a config matching the original training batch size. Enabled linear and
+piecewise schedules are applied once and held throughout the evaluation;
+disabled schedules retain their fixed values. Unrecognized checkpoint names
+retain fixed rewards. `evaluation_config.json` records the resolved epoch,
+transition count, weights and scales under `reward_schedule`. These values feed
+the actual rollout reward, `metrics.png`, and recorded reward components.
+
 Phase columns in `rollout.npz` are `phase_rad`, `phase_target_rad`,
 `phase_error_rad`, `phase_reward_factor`, `phase_scale`, `swing_type`,
 `is_reaction` and `phase_enabled`. They align with the post-step reward and

@@ -15,7 +15,7 @@ from vid2player.utils import controller_viewer
 
 from vid2player.utils.controller_evaluation import (
     configure_eval_args, prepare_evaluation, select_ball_case, CourtRenderer, evaluate_controller, phase_metrics,
-    save_metrics_plot, contact_interval_events)
+    save_metrics_plot, contact_interval_events, resolve_evaluation_rewards)
 
 
 def offline_generator_class():
@@ -29,6 +29,41 @@ def offline_generator_class():
 
 
 class ControllerEvaluationTests(unittest.TestCase):
+    def test_checkpoint_age_resolves_return_weights_and_scales(self):
+        def config():
+            return {'env': {'numEnvs': 1, 'training_num_envs': 2048, 'vid2player': {
+                'reward_type': 'return_curriculum',
+                'reward_weights': {'pos': .5, 'contact': 1., 'net': .7},
+                'reward_scales': {'target': .005},
+                'return_curriculum': {
+                    'weights_schedule': {
+                        'pos': {'start': 1., 'end': .5, 'start_frame': 0, 'end_frame': 13107200},
+                        'contact': {'segments': [
+                            {'start': 0., 'end': .5, 'start_frame': 0, 'end_frame': 6553600},
+                            {'start': .5, 'end': 1., 'start_frame': 13107200, 'end_frame': 26214400}]},
+                        'net': {'enabled': False, 'start': 0., 'end': 1.,
+                                'start_frame': 0, 'end_frame': 13107200}},
+                    'scales_schedule': {'target': {'start': .005, 'end': .025,
+                                                 'start_frame': 0, 'end_frame': 13107200}}}}}}
+        training = {'params': {'config': {'max_epochs': 200, 'horizon_length': 64}}}
+        for filename in ('high_level_2_4_epoch00050.pth', 'policy_epoch_50.pth'):
+            cfg = config()
+            progress = resolve_evaluation_rewards('/tmp/epoch_999/' + filename, cfg, training)
+            self.assertEqual(progress['epoch'], 50)
+            self.assertEqual(progress['frame'], 6553600)
+            task = cfg['env']['vid2player']
+            self.assertEqual(task['reward_weights'], {'pos': .75, 'contact': .5, 'net': .7})
+            self.assertAlmostEqual(task['reward_scales']['target'], .015)
+        cfg = config()
+        progress = resolve_evaluation_rewards('high_level_2_4_latest.pth', cfg, training)
+        self.assertEqual(progress['epoch'], 200)
+        self.assertEqual(progress['source'], 'max_epochs')
+        self.assertEqual(cfg['env']['vid2player']['reward_weights']['contact'], 1.)
+        cfg = config()
+        progress = resolve_evaluation_rewards('policy_best.pth', cfg, training)
+        self.assertIsNone(progress['epoch'])
+        self.assertEqual(cfg['env']['vid2player']['reward_weights']['pos'], .5)
+
     def test_multiple_contact_evidence_intervals_keep_registration_and_rejection(self):
         candidate = dict(proximity_pass=True, impulse_evidence=True, sensor_evidence=False)
         samples = [dict(candidate, accepted_contact=True),
