@@ -100,24 +100,18 @@ Omit `--headless` to also open the native Isaac Gym physics viewer. Evaluation
 still writes the same artifacts. See [SSH viewer notes](ssh_viewer.md) for the
 tested MobaXterm setup and current viewer limitations.
 
-Incoming ball preset mapping (`--eval_ball`):
+Incoming ball preset mapping (`--eval_ball`, default `center_mid`):
 
-| Preset | Requested X at Y=-13 m | Requested height |
-| --- | ---: | ---: |
-| `left_low` | -2 m | 0.9 m |
-| `left_high` | -2 m | 1.4 m |
-| `center_low` | 0 m | 0.9 m |
-| `center_high` | 0 m | 1.4 m |
-| `right_low` | +2 m | 0.9 m |
-| `right_high` | +2 m | 1.4 m |
+| Position | X near Y=-13 m | Low | Mid | High |
+| --- | ---: | --- | --- | --- |
+| `left_*` | -2 m | `left_low` | `left_mid` | `left_high` |
+| `center_*` | 0 m | `center_low` | `center_mid` | `center_high` |
+| `right_*` | +2 m | `right_low` | `right_mid` | `right_high` |
+| Height definition | | 25th percentile | Median | 75th percentile |
 
-Left/right denote court X, not forehand/backhand. Optional `--eval_ball_x` and
-`--eval_ball_height` override these preset coordinates, for example
-`--eval_ball_x 1.0 --eval_ball_height 1.2`. The nearest available paired launch
-and observation preview is selected from a deterministic subset of the configured
-incoming dataset. This is approximate placement, not an exact physical intercept
-constraint. The requested and selected preview positions are recorded in the
-config JSON. The ball is still simulated after launch.
+Heights come from the full eligible configured training pool's stored preview heights nearest Y=-13 m. For `usopen_v2`, these are approximately 0.803/0.985/1.042 m. Older pools have different percentiles. `_low` and `_high` no longer request the historical fixed 0.9/1.4 m values. Use the same dataset and preset for checkpoint comparisons; typical visual review needs only `left_mid`, `center_mid`, and `right_mid`.
+
+Left/right denote court X, not forehand/backhand. Optional `--eval_ball_x` and `--eval_ball_height` override these preset coordinates, for example `--eval_ball_x 1.0 --eval_ball_height 1.2`. The nearest available paired launch and observation preview is selected deterministically from at most 8192 evenly spaced rows. Selection is independent of rollout seed. This is approximate placement, not an exact physical intercept constraint. The requested percentile/coordinates and selected preview positions are recorded in the config JSON. The ball is still simulated after launch.
 
 `--eval_target left|center|right` sets the desired return location to `[-3,10,0]`,
 `[0,10,0]`, or `[3,10,0]`. This is separate from where the incoming ball is sent.

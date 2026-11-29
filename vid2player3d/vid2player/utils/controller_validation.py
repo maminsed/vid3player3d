@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from vid2player.utils.controller_evaluation import (
-    BALL_PRESETS, RETURN_TARGETS, configure_eval_args, _cpu, _number)
+    BALL_PRESETS, TAIL_PRESETS, RETURN_TARGETS, load_ball_intercepts, configure_eval_args, _cpu, _number)
 
 
 def configure_validation_args(args):
@@ -16,6 +16,13 @@ def configure_validation_args(args):
         raise ValueError('Choose either --validation or --eval_controller.')
     if args.horovod:
         raise ValueError('--validation runs on one device; omit --horovod.')
+    args.validation_random_shots = getattr(args, 'validation_random_shots', 100)
+    args.validation_tail_shots_per_preset = getattr(args, 'validation_tail_shots_per_preset', 1)
+    args.validation_sample_seed = getattr(args, 'validation_sample_seed', 123)
+    if args.validation_random_shots < 0 or args.validation_tail_shots_per_preset < 0:
+        raise ValueError('Random and tail shot counts must be nonnegative.')
+    if args.validation_sample_seed < 0:
+        raise ValueError('--validation_sample_seed must be nonnegative.')
     if args.validation_shots_per_preset < 1:
         raise ValueError('--validation_shots_per_preset must be positive.')
     if args.validation_num_envs < 0:
@@ -27,7 +34,8 @@ def configure_validation_args(args):
     args.headless = True
     configure_eval_args(args)
     limit = args.validation_num_envs or (8 if args.rl_device == 'cpu' else 90)
-    args.num_envs = min(limit, 18*args.validation_shots_per_preset)
+    args.num_envs = min(limit, args.validation_random_shots + 27*args.validation_shots_per_preset +
+                        18*args.validation_tail_shots_per_preset)
     if args.seed < 0:
         raise ValueError('--validation requires a nonnegative seed.')
     # IsaacGym defaults to GPU PhysX even with a CPU policy unless overridden.
@@ -37,36 +45,59 @@ def configure_validation_args(args):
         args.compute_device_id = args.device_id = 0
 
 
-def select_validation_balls(filename, count):
-    """Pick distinct nearest neighbours per preset from a fixed bounded sample."""
-    if count < 1:
-        raise ValueError('Shot count per preset must be positive.')
-    data = np.load(filename, mmap_mode='r')
-    if data.ndim != 2 or data.shape[1] != 307 or not len(data):
-        raise ValueError('Expected incoming ball data with shape [N,307].')
+def select_validation_balls(filename, count, random_count=0, tail_count=0, sample_seed=123):
+    """Fixed uniform sample plus distinct nearest rows for percentile diagnostics.
+
+    The random sample is drawn independently from the full eligible pool, before
+    selecting diagnostics. It may overlap diagnostics: excluding their rows would
+    bias the random benchmark. Each random incoming row occurs only once there.
+    """
+    if count < 1 or random_count < 0 or tail_count < 0 or sample_seed < 0:
+        raise ValueError('Invalid validation counts or sample seed.')
+    data, intercepts, valid = load_ball_intercepts(filename)
+    eligible = np.flatnonzero(valid)
+    if random_count > len(eligible):
+        raise ValueError('Not enough distinct eligible trajectories for the random sample.')
+    rng = np.random.default_rng(sample_seed)
+    selected_random = rng.choice(eligible, size=random_count, replace=False)
+    targets = np.resize(np.array(list(RETURN_TARGETS)), random_count)
+    rng.shuffle(targets)
+    rows, cases = [], []
+    for selected, target in zip(selected_random, targets):
+        rows.append(np.asarray(data[selected]).copy())
+        cases.append({'group': 'random', 'preset': 'random', 'source_row': int(selected),
+                      'target': str(target), 'preview_intercept_xyz_m': intercepts[selected].tolist()})
+
     indices = np.linspace(0, len(data)-1, min(len(data), 8192), dtype=int)
-    sampled = np.asarray(data[indices])
-    trajectories = sampled[:, 7:].reshape(-1, 100, 3)
-    nearest = np.abs(trajectories[:, :, 1]+13).argmin(axis=1)
-    intercepts = trajectories[np.arange(len(indices)), nearest]
-    valid = np.isfinite(sampled).all(axis=1) & (np.abs(intercepts[:, 1]+13) < .75)
-    if valid.sum() < len(BALL_PRESETS)*count:
-        raise ValueError('Not enough distinct finite baseline-reaching trajectories for this suite.')
-    used, rows, cases = set(), [], []
-    for preset, (x, z) in BALL_PRESETS.items():
-        scores = (intercepts[:, 0]-x)**2 + 4*(intercepts[:, 2]-z)**2
-        scores[~valid] = np.inf
-        for selected in sorted(range(len(indices)), key=lambda i: (scores[i], int(indices[i]))):
-            if selected in used or not np.isfinite(scores[selected]):
+    needed = len(BALL_PRESETS)*count + len(TAIL_PRESETS)*tail_count
+    if valid[indices].sum() < needed:
+        raise ValueError('Not enough distinct finite baseline-reaching trajectories for diagnostics.')
+    quantiles = (.05, .25, .5, .75, .95)
+    heights = dict(zip(quantiles, np.quantile(intercepts[valid, 2], quantiles)))
+    points = intercepts[indices]
+    used = set()
+    for group, presets, n in [('quartile', BALL_PRESETS, count), ('tail', TAIL_PRESETS, tail_count)]:
+        for preset, (x, quantile) in presets.items():
+            if not n:
                 continue
-            used.add(selected)
-            rows.append(sampled[selected].copy())
-            cases.append({'preset': preset, 'source_row': int(indices[selected]),
-                          'requested_intercept_xz_m': [x, z],
-                          'preview_intercept_xyz_m': intercepts[selected].tolist(),
-                          'selection_distance': float(scores[selected])})
-            if sum(case['preset'] == preset for case in cases) == count:
-                break
+            z = float(heights[quantile])
+            scores = (points[:, 0]-x)**2 + 4*(points[:, 2]-z)**2
+            scores[~valid[indices]] = np.inf
+            chosen = 0
+            for candidate in np.argsort(scores, kind='stable'):
+                selected = int(indices[candidate])
+                if selected in used or not np.isfinite(scores[candidate]):
+                    continue
+                used.add(selected)
+                rows.append(np.asarray(data[selected]).copy())
+                cases.append({'group': group, 'preset': preset, 'source_row': selected,
+                              'requested_height_quantile': quantile,
+                              'requested_intercept_xz_m': [x, z],
+                              'preview_intercept_xyz_m': intercepts[selected].tolist(),
+                              'selection_distance': float(scores[candidate])})
+                chosen += 1
+                if chosen == n:
+                    break
     return np.stack(rows), cases
 
 
@@ -75,7 +106,9 @@ def prepare_validation(args, cfg, cfg_train):
         raise ValueError('--validation supports single-player PhysicsMVAEController configs.')
     task = cfg['env']['vid2player']
     source = str(Path(task['ball_traj_file']).resolve())
-    rows, balls = select_validation_balls(source, args.validation_shots_per_preset)
+    rows, balls = select_validation_balls(
+        source, args.validation_shots_per_preset, getattr(args, 'validation_random_shots', 100),
+        getattr(args, 'validation_tail_shots_per_preset', 1), getattr(args, 'validation_sample_seed', 123))
     output = Path(args.eval_output or ('out/controller_validation/' + getattr(args, 'cfg_name', args.cfg) + '_' +
                   Path(args.eval_checkpoint).stem + '_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f')))
     output.mkdir(parents=True, exist_ok=False)
@@ -96,14 +129,23 @@ def prepare_validation(args, cfg, cfg_train):
     cfg_train['params']['config']['device_name'] = args.rl_device
     cfg_train['params']['load_checkpoint'] = False
     cfg_train['params']['config']['load_checkpoint'] = False
-    suite = [dict(ball, ball_index=i, target=target, target_xyz_m=list(xyz), seed=args.seed+i)
-             for i, ball in enumerate(balls) for target, xyz in RETURN_TARGETS.items()]
+    suite = [dict(ball, ball_index=i, target=target, target_xyz_m=list(RETURN_TARGETS[target]), seed=args.seed+i)
+             for i, ball in enumerate(balls)
+             for target in ([ball['target']] if ball.get('group') == 'random' else RETURN_TARGETS)]
     metadata = {'checkpoint': str(Path(args.eval_checkpoint).resolve()), 'arguments': vars(args),
                 'source_file': source, 'suite': suite, 'config': cfg, 'training_config': cfg_train,
-                'execution': {'protocol_version': 3,
+                'execution': {'protocol_version': 4,
                               'num_envs': args.num_envs, 'batches': (len(suite)+args.num_envs-1)//args.num_envs,
                               'method': 'Batched IsaacGym physics and policy inference; completed slots are excluded from metrics.'},
-                'protocol': 'Distinct nearest rows from a fixed evenly spaced sample of at most 8192 incoming rows; '
+                'sampling': {'sample_seed': getattr(args, 'validation_sample_seed', 123),
+                             'random_shots': sum(c.get('group') == 'random' for c in suite),
+                             'quartile_shots': sum(c.get('group') == 'quartile' for c in suite),
+                             'tail_shots': sum(c.get('group') == 'tail' for c in suite),
+                             'height_definition': 'Full eligible training-pool quantiles of preview Z nearest Y=-13 m.',
+                             'random_selection': 'Uniform without replacement over all finite baseline-reaching rows; '
+                                                 'one balanced fixed return target per row. Independent of rollout seed. '
+                                                 'May overlap diagnostic rows; never exclude diagnostics from random sampling.'},
+                'protocol': 'Uniform random rows from the full eligible pool; percentile diagnostics from at most 8192 evenly spaced rows; '
                             'one combined actor reset per batch, mean actions, paired launch and initial pose across targets, '
                             'common initial motion pose across slots, fixed batch order; '
                             'batch RNG seeded by the last shot seed; stochastic recovery draws '
@@ -118,7 +160,8 @@ def prepare_validation(args, cfg, cfg_train):
                     'estimated_in': 'Lookup-table prediction at contact; reported separately from measured landing.',
                     'regularization': 'Squared residual action means and squared action-mean excess beyond +/-1, '
                                       'with configured weights. No PPO actor/critic training loss during validation.',
-                    'selection': 'Presets label requested locations; actual preview intercepts and selection distances are stored. '
+                    'overall': 'Random group only; quartile and tail groups are reported separately, never pooled for success rates.',
+                    'selection': 'Presets label requested percentile heights; actual preview intercepts and selection distances are stored. '
                                  'This is a fixed training-pool benchmark, not a held-out dataset.'}}
     (output/'validation_config.json').write_text(json.dumps(metadata, indent=2, default=str)+'\n')
     return output, suite, rows, temporary
@@ -294,12 +337,12 @@ def aggregate(shots):
     n = len(shots)
     components = sorted({k for s in shots for r in s['steps'] for k in r['weighted_reward_components']})
     return {'shots': n, 'contacts': sum(s['contact_step'] is not None for s in shots),
-            'contact_rate': sum(s['contact_step'] is not None for s in shots)/n,
-            'return_in_rate': sum(s['return_in'] for s in shots)/n,
+            'contact_rate': sum(s['contact_step'] is not None for s in shots)/n if n else None,
+            'return_in_rate': sum(s['return_in'] for s in shots)/n if n else None,
             'observed_landings': sum(s['landing_xyz_m'] is not None for s in shots),
             'unresolved': sum(s['unresolved'] for s in shots),
             'estimated_in_rate': sum(bool(s['steps']) and s['steps'][-1]['estimated_in'] and s['contact_step'] is not None
-                                     for s in shots)/n,
+                                     for s in shots)/n if n else None,
             'mean_landing_error_m': mean('landing_error_m'),
             'mean_min_ball_racket_distance_m': mean('min_ball_racket_distance_m'),
             'mean_total_reward': mean('total_reward'),
@@ -307,7 +350,7 @@ def aggregate(shots):
                 k: float(np.mean([sum(r['weighted_reward_components'].get(k) or 0 for r in s['steps']) for s in shots]))
                 for k in components},
             'mean_regularization_totals': {
-                k: float(np.mean([sum(r[k] or 0 for r in s['steps']) for s in shots]))
+                k: float(np.mean([sum(r[k] or 0 for r in s['steps']) for s in shots])) if n else None
                 for k in ('weighted_aux_dof_res_loss', 'weighted_bounds_loss')},
             'termination_reasons': dict(Counter(s['end_reason'] for s in shots))}
 
@@ -324,14 +367,21 @@ def save_validation_plot(filename, shots, summary):
     cmap = cm.get_cmap('viridis').copy()
     cmap.set_bad('#555555')
     for ax, field, title in zip(axes[:3], ['contact_rate', 'return_in_rate', 'mean_landing_error_m'],
-                               ['Contact rate (all shots)', 'Measured return-in rate (all shots)', 'Landing error (m; observed only)']):
+                               ['Quartile contact rate', 'Quartile measured return-in rate', 'Quartile landing error (m; observed only)']):
         grid = np.array([[summary['by_preset_target'][p][t][field] for t in targets] for p in presets], dtype=float)
         im = ax.imshow(np.ma.masked_invalid(grid), aspect='auto', vmin=0,
                        vmax=1 if field.endswith('rate') else None, cmap=cmap)
-        ax.set(xticks=range(3), xticklabels=targets, yticks=range(6), yticklabels=presets, title=title)
-        for i in range(6):
+        ax.set(xticks=range(3), xticklabels=targets, yticks=range(len(presets)), yticklabels=presets, title=title)
+        for i in range(len(presets)):
             for j in range(3):
-                ax.text(j, i, 'n/a' if not np.isfinite(grid[i, j]) else f'{grid[i,j]:.2f}', ha='center', va='center', color='white')
+                stats = summary['by_preset_target'][presets[i]][targets[j]]
+                n = stats['observed_landings'] if field == 'mean_landing_error_m' else stats['shots']
+                label = 'n/a' if not np.isfinite(grid[i, j]) else f'{grid[i,j]:.2f}'
+                color = 'white'
+                if np.isfinite(grid[i, j]):
+                    rgb = im.cmap(im.norm(grid[i, j]))[:3]
+                    color = 'black' if np.dot(rgb, [.299, .587, .114]) > .55 else 'white'
+                ax.text(j, i, f'{label} (n={n})', ha='center', va='center', color=color, fontsize=8)
         figure.colorbar(im, ax=ax, shrink=.8)
     x = np.arange(1, len(shots)+1)
     for ax, field, title in zip(axes[3:6], ['total_reward', 'min_ball_racket_distance_m', 'landing_error_m'],
@@ -351,13 +401,41 @@ def save_validation_plot(filename, shots, summary):
         axes[7].plot(x, [sum(r[key] or 0 for r in s['steps']) for s in shots], label=key)
     axes[7].set(title='Regularization totals (no PPO update)', xlabel='Shot index')
     axes[7].legend(fontsize=8)
-    reasons = summary['overall']['termination_reasons']
-    axes[8].barh(list(reasons), list(reasons.values()))
-    axes[8].set(title='Termination reasons', xlabel='Shots')
+    groups = summary['by_group']
+    reasons = sorted({reason for stats in groups.values() for reason in stats['termination_reasons']})
+    positions = np.arange(len(reasons))
+    for i, (group, stats) in enumerate(groups.items()):
+        axes[8].barh(positions+(i-1)*.24,
+                     [stats['termination_reasons'].get(reason, 0) for reason in reasons],
+                     height=.24, label=group)
+    axes[8].set(yticks=positions, yticklabels=reasons, title='Termination reasons by group', xlabel='Shots')
+    axes[8].legend(fontsize=8)
+    # Preserve one compact nine-panel artifact; group boundaries make per-shot
+    # traces interpretable without pooling deliberately different distributions.
+    begin = 0
+    for group, color in [('random', '#dceafa'), ('quartile', '#e4f0df'), ('tail', '#fae7db')]:
+        size = groups[group]['shots']
+        if size:
+            for ax in axes[3:8]:
+                ax.axvspan(begin+.5, begin+size+.5, color=color, alpha=.35, zorder=0)
+                ax.axvline(begin+.5, color='gray', lw=.6)
+                ax.text(begin+(size+1)/2, .98, group, transform=ax.get_xaxis_transform(),
+                        ha='center', va='top', fontsize=8,
+                        bbox={'facecolor': 'white', 'edgecolor': 'none', 'alpha': .7, 'pad': 1})
+            begin += size
+    def rate(value):
+        return 'n/a' if value is None else f'{value:.1%}'
     overall = summary['overall']
-    figure.suptitle(f"High-level validation: {len(shots)} shots | contact {overall['contact_rate']:.1%} | "
-                   f"measured in {overall['return_in_rate']:.1%} | unresolved {overall['unresolved']}\n"
-                   'Missing landings excluded from error; return-in requires observed bounce, net clearance not verified', fontsize=13)
+    error = overall['mean_landing_error_m']
+    error_label = 'n/a' if error is None else f'{error:.2f} m'
+    group_labels = ' | '.join(
+        f"{group}: n={stats['shots']}, contact {rate(stats['contact_rate'])}, in {rate(stats['return_in_rate'])}"
+        for group, stats in groups.items() if group != 'random')
+    figure.suptitle(
+        f"Random sample (n={overall['shots']}): contact {rate(overall['contact_rate'])} | "
+        f"measured in {rate(overall['return_in_rate'])} | unresolved {overall['unresolved']} | "
+        f"landing error {error_label} (n={overall['observed_landings']})\n"
+        f"{group_labels}\nQuartile heatmaps only; errors exclude missing landings; net clearance not verified", fontsize=11)
     figure.savefig(filename, dpi=150)
 
 
@@ -376,17 +454,27 @@ def validate_controller(player, args, evaluation):
         for begin in range(0, len(suite), width):
             shots.extend(rollout_batch(player, args, suite[begin:begin+width]))
             print(f'Validation {len(shots)}/{len(suite)} shots ({width} concurrent environments)', flush=True)
-        summary = {'overall': aggregate(shots),
-                   'by_preset': {p: aggregate([s for s in shots if s['case']['preset'] == p]) for p in BALL_PRESETS},
-                   'by_target': {t: aggregate([s for s in shots if s['case']['target'] == t]) for t in RETURN_TARGETS},
+        grouped = {group: [s for s in shots if s['case']['group'] == group]
+                   for group in ('random', 'quartile', 'tail')}
+        diagnostic_presets = {**BALL_PRESETS, **TAIL_PRESETS}
+        summary = {'overall_group': 'random', 'overall': aggregate(grouped['random']),
+                   'total_attempts': len(shots),
+                   'by_group': {group: aggregate(items) for group, items in grouped.items()},
+                   'by_preset': {p: aggregate([s for s in shots if s['case']['preset'] == p])
+                                 for p in diagnostic_presets},
+                   'by_target': {t: aggregate([s for s in grouped['random'] if s['case']['target'] == t])
+                                 for t in RETURN_TARGETS},
                    'by_preset_target': {p: {t: aggregate([s for s in shots if s['case']['preset'] == p and s['case']['target'] == t])
-                                            for t in RETURN_TARGETS} for p in BALL_PRESETS}}
+                                            for t in RETURN_TARGETS} for p in diagnostic_presets}}
         (output/'values.json').write_text(json.dumps({'summary': summary, 'shots': shots, 'launch_rows': rows.tolist()},
                                                     separators=(',', ':'), allow_nan=False)+'\n')
         save_validation_plot(output/'metrics.png', shots, summary)
         print('Saved validation:', output.resolve())
-        overall = summary['overall']
-        print('Contact {:.1%}; measured in {:.1%}; observed landings {}; unresolved {}'.format(
-            overall['contact_rate'], overall['return_in_rate'], overall['observed_landings'], overall['unresolved']))
+        for group, stats in summary['by_group'].items():
+            print('{}: {} shots; contact {}; measured in {}; observed landings {}; unresolved {}'.format(
+                group, stats['shots'], 'n/a' if stats['contact_rate'] is None else f"{stats['contact_rate']:.1%}",
+                'n/a' if stats['return_in_rate'] is None else f"{stats['return_in_rate']:.1%}",
+                stats['observed_landings'], stats['unresolved']))
+
     finally:
         temporary.cleanup()

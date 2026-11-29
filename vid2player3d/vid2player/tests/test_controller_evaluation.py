@@ -172,19 +172,23 @@ class ControllerEvaluationTests(unittest.TestCase):
     def test_case_selection_and_output_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            data = np.zeros((6,307), dtype=np.float32)
-            for i in range(6):
+            data = np.zeros((9,307), dtype=np.float32)
+            for i in range(9):
                 traj = np.zeros((100,3), dtype=np.float32)
-                traj[:,0],traj[:,1],traj[:,2] = [-2,0,2][i//2],np.linspace(13,-15,100),[.9,1.4][i%2]
+                traj[:,0],traj[:,1],traj[:,2] = [-2,0,2][i//3],np.linspace(13,-15,100),[.8,1.,1.2][i%3]
                 data[i,:7] = [0,13,1,0,-15,1,5]
                 data[i,7:] = traj.ravel()
             path = root/'balls.npy';np.save(path,data)
-            for i,name in enumerate(['left_low','left_high','center_low','center_high','right_low','right_high']):
+            for i,name in enumerate(['left_low','left_mid','left_high','center_low','center_mid','center_high',
+                                     'right_low','right_mid','right_high']):
                 rows,case = select_ball_case(path,name)
                 self.assertEqual(case['source_row'],i)
+                self.assertAlmostEqual(case['requested_height_quantile'], [.25, .5, .75][i % 3])
+                self.assertAlmostEqual(case['requested_intercept_xz_m'][1], [.8, 1., 1.2][i % 3])
                 np.testing.assert_array_equal(rows,data[i:i+1])
             _,case = select_ball_case(path,'left_low',x=2.,height=1.4)
-            self.assertEqual(case['source_row'],5)
+            self.assertEqual(case['source_row'],8)
+            self.assertIsNone(case['requested_height_quantile'])
             args = SimpleNamespace(eval_checkpoint=str(root/'policy.pth'),eval_steps=4,
                 seed=None,eval_output=str(root/'eval'),cfg='test',eval_ball='center_low',
                 eval_ball_x=None,eval_ball_height=None,eval_target='center',

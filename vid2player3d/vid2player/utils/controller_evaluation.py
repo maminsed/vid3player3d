@@ -16,9 +16,14 @@ from vid2player.utils.racket_diagnostics import racket_ball_snapshot, racket_geo
 
 
 BALL_PRESETS = {
-    'left_low': (-2., .9), 'left_high': (-2., 1.4),
-    'center_low': (0., .9), 'center_high': (0., 1.4),
-    'right_low': (2., .9), 'right_high': (2., 1.4),
+    f'{side}_{level}': (x, quantile)
+    for side, x in [('left', -2.), ('center', 0.), ('right', 2.)]
+    for level, quantile in [('low', .25), ('mid', .5), ('high', .75)]
+}
+TAIL_PRESETS = {
+    f'{side}_{level}': (x, quantile)
+    for side, x in [('left', -2.), ('center', 0.), ('right', 2.)]
+    for level, quantile in [('tail_low', .05), ('tail_high', .95)]
 }
 RETURN_TARGETS = {'left': (-3.,10.,0.), 'center': (0.,10.,0.), 'right': (3.,10.,0.)}
 
@@ -47,26 +52,45 @@ def configure_eval_args(args):
         args.seed = 123
 
 
-def select_ball_case(filename, preset='center_low', x=None, height=None):
-    """Select one paired launch/preview row nearest the requested intercept."""
-    desired_x, desired_z = BALL_PRESETS[preset]
-    desired_x = desired_x if x is None else x
-    desired_z = desired_z if height is None else height
+def load_ball_intercepts(filename):
+    """Read the full training distribution in bounded chunks, without simulation.
+
+    Match the historical preview point nearest Y=-13, rather than mixing launch
+    heights, apices, or interpolated crossings into the preset definition.
+    """
     data = np.load(filename, mmap_mode='r')
     if data.ndim != 2 or data.shape[1] != 307 or not len(data):
         raise ValueError('Expected incoming ball data with shape [N,307].')
+    intercepts = np.empty((len(data), 3), dtype=np.float32)
+    valid = np.empty(len(data), dtype=bool)
+    for start in range(0, len(data), 8192):
+        rows = data[start:start+8192]
+        trajectories = rows[:, 7:].reshape(-1, 100, 3)
+        nearest = np.abs(trajectories[:, :, 1]+13).argmin(axis=1)
+        points = trajectories[np.arange(len(rows)), nearest]
+        intercepts[start:start+len(rows)] = points
+        valid[start:start+len(rows)] = np.isfinite(rows).all(axis=1) & (np.abs(points[:, 1]+13) < .75)
+    if not valid.any():
+        raise ValueError('No finite incoming trajectory reaching the near baseline was found.')
+    return data, intercepts, valid
+
+
+def select_ball_case(filename, preset='center_mid', x=None, height=None):
+    """Select a repeatable real trajectory near a training-height quantile."""
+    desired_x, quantile = BALL_PRESETS[preset]
+    desired_x = desired_x if x is None else x
+    data, full_intercepts, full_valid = load_ball_intercepts(filename)
+    desired_z = float(np.quantile(full_intercepts[full_valid, 2], quantile)) if height is None else height
     indices = np.linspace(0, len(data)-1, min(len(data),8192), dtype=int)
     sampled = np.asarray(data[indices])
-    trajectories = sampled[:,7:].reshape(-1,100,3)
-    nearest = np.abs(trajectories[:,:,1]+13).argmin(axis=1)
-    intercepts = trajectories[np.arange(len(indices)),nearest]
-    valid = np.isfinite(sampled).all(axis=1) & (np.abs(intercepts[:,1]+13)<.75)
+    intercepts, valid = full_intercepts[indices], full_valid[indices]
     score = (intercepts[:,0]-desired_x)**2 + 4*(intercepts[:,2]-desired_z)**2
     score[~valid] = np.inf
     selected = int(score.argmin())
     if not np.isfinite(score[selected]):
         raise ValueError('No finite incoming trajectory reaching the near baseline was found.')
     case = {'preset':preset, 'source_row':int(indices[selected]),
+            'requested_height_quantile': quantile if height is None else None,
             'source_file':str(filename), 'requested_intercept_xz_m':[desired_x,desired_z],
             'preview_intercept_xyz_m':intercepts[selected].tolist(),
             'launch_xyz_m':sampled[selected,:3].tolist(),

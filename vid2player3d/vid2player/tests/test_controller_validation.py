@@ -1,5 +1,6 @@
 """CPU validation protocol and artifact coverage without requiring IsaacGym."""
 import ast
+from collections import Counter
 import json
 import sys
 import tempfile
@@ -17,13 +18,13 @@ from vid2player.utils.controller_validation import (
     rollout_shot, rollout_batch, aggregate, validate_controller, _reset_slots)
 
 
-def ball_data(path, count=30):
+def ball_data(path, count=90):
     data = np.zeros((count, 307), dtype=np.float32)
     for i in range(count):
         trajectory = np.zeros((100, 3), dtype=np.float32)
-        trajectory[:, 0] = [-2, 0, 2][i % 3] + .01*(i//6)
+        trajectory[:, 0] = [-2, 0, 2][i % 3] + .001*(i//9)
         trajectory[:, 1] = np.linspace(13, -15, 100)
-        trajectory[:, 2] = [.9, 1.4][(i//3) % 2]
+        trajectory[:, 2] = [.8, 1., 1.2][(i//3) % 3]
         data[i, :7] = [0, 13, 1, 0, -15, 1, 5]
         data[i, 7:] = trajectory.ravel()
     np.save(path, data)
@@ -76,23 +77,103 @@ def fake_player(contact=True, landing=True, terminate=False, num_envs=1):
 
 
 class ValidationTests(unittest.TestCase):
+    def test_full_pool_sampling_and_percentiles(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d)/'balls.npy'
+            data = ball_data(source, count=10000)
+            # A continuous distribution makes fixed old heights fail this check.
+            data[:, 7:].reshape(-1, 100, 3)[:, :, 2] = np.linspace(.2, 2., len(data))[:, None]
+            data[0, 7:] = np.nan
+            data[1, 7:].reshape(100, 3)[:, 1] = 13  # never reaches baseline
+            np.save(source, data)
+            rows, cases = select_validation_balls(source, 3, 100, 1, 123)
+            self.assertEqual(Counter(c['group'] for c in cases), {'random': 100, 'quartile': 27, 'tail': 6})
+            random = cases[:100]
+            expected = np.random.default_rng(123).choice(np.arange(2, 10000), 100, replace=False)
+            np.testing.assert_array_equal([c['source_row'] for c in random], expected)
+            self.assertEqual(sorted(Counter(c['target'] for c in random).values()), [33, 33, 34])
+            candidate_rows = set(np.linspace(0, 9999, 8192, dtype=int))
+            self.assertTrue(any(c['source_row'] not in candidate_rows for c in random))
+            self.assertEqual(len({c['source_row'] for c in cases[100:]}), 33)
+            for case in cases[100:]:
+                expected_z = np.quantile(np.linspace(.2, 2., 10000, dtype=np.float32)[2:],
+                                         case['requested_height_quantile'])
+                self.assertAlmostEqual(case['requested_intercept_xz_m'][1], expected_z, places=6)
+            np.testing.assert_array_equal(rows, data[[c['source_row'] for c in cases]])
+            self.assertEqual(cases, select_validation_balls(source, 3, 100, 1, 123)[1])
+            self.assertNotEqual([c['source_row'] for c in random],
+                                [c['source_row'] for c in select_validation_balls(source, 3, 100, 1, 124)[1][:100]])
+            # Increasing diagnostics must not perturb the headline random sample.
+            self.assertEqual(random, select_validation_balls(source, 4, 100, 0, 123)[1][:100])
+            with self.assertRaises(ValueError):
+                select_validation_balls(source, 1, 10000)
+
+    def test_disabled_optional_groups_and_invalid_arguments(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = root/'balls.npy'
+            ball_data(source)
+            rows, cases = select_validation_balls(source, 1, 0, 0)
+            self.assertEqual(len(rows), 9)
+            self.assertTrue(all(c['group'] == 'quartile' for c in cases))
+            self.assertIsNone(aggregate([])['contact_rate'])
+            self.assertIsNone(aggregate([])['mean_landing_error_m'])
+            json.dumps(aggregate([]), allow_nan=False)
+            for field in ('validation_random_shots', 'validation_tail_shots_per_preset', 'validation_sample_seed'):
+                args = self.args(root)
+                setattr(args, field, -1)
+                with self.assertRaises(ValueError):
+                    configure_validation_args(args)
+
+    def test_quartile_only_artifacts_without_landings(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            args = self.args(root)
+            args.validation_random_shots = args.validation_tail_shots_per_preset = 0
+            source = root/'balls.npy'
+            ball_data(source)
+            player, _, _, _ = fake_player(contact=False, num_envs=4)
+            args.validation_num_envs = 4
+            torch.save({'model': player.model.state_dict()}, args.eval_checkpoint)
+            configure_validation_args(args)
+            cfg = {'name': 'PhysicsMVAEController', 'env': {'episodeLength': 10,
+                   'vid2player': {'ball_traj_file': str(source)}}}
+            evaluation = prepare_validation(args, cfg, {'params': {'config': {}}})
+            with patch.dict(sys.modules, {'vid2player.utils.config': NS(set_seed=lambda *a: None)}):
+                validate_controller(player, args, evaluation)
+            values = json.loads((evaluation[0]/'values.json').read_text())
+            self.assertEqual(values['summary']['total_attempts'], 27)
+            self.assertIsNone(values['summary']['overall']['contact_rate'])
+            self.assertEqual(values['summary']['by_group']['quartile']['contact_rate'], 0)
+            self.assertIsNone(values['summary']['by_group']['quartile']['mean_landing_error_m'])
+            self.assertTrue((evaluation[0]/'metrics.png').is_file())
+
     def test_cpu_cli_without_pipeline_overrides(self):
         path = Path(__file__).resolve().parents[1]/'utils/config.py'
         node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'get_args')
         parsed = NS(resume_id=None, validation=True, eval_controller=False, rl_device='cpu',
                     sim_device_type='cuda', use_gpu_pipeline=True, use_gpu=True,
                     test=False, play=False, compute_device_id=0)
-        namespace = {'gymutil': NS(parse_arguments=lambda **kw: parsed)}
+        definitions = {}
+        def parse_arguments(**kwargs):
+            definitions.update({p['name']: p for p in kwargs['custom_parameters']})
+            return parsed
+        namespace = {'gymutil': NS(parse_arguments=parse_arguments)}
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
         args = namespace['get_args']()
         self.assertEqual(args.device, 'cpu')
         self.assertEqual(args.sim_device, 'cpu')
         self.assertFalse(args.use_gpu or args.use_gpu_pipeline)
+        self.assertEqual(definitions['--eval_ball']['default'], 'center_mid')
+        self.assertEqual(definitions['--validation_random_shots']['default'], 100)
+        self.assertEqual(definitions['--validation_shots_per_preset']['default'], 3)
+        self.assertEqual(definitions['--validation_tail_shots_per_preset']['default'], 1)
 
     def args(self, root):
         checkpoint = root/'model.pth'
         checkpoint.touch()
         return NS(eval_controller=False, horovod=False, validation_shots_per_preset=1, validation_num_envs=1,
+                  validation_random_shots=7, validation_tail_shots_per_preset=1, validation_sample_seed=123,
                   eval_checkpoint=str(checkpoint), eval_steps=5, eval_ball='center_low',
                   eval_target='center', eval_ball_x=None, eval_ball_height=None, seed=None,
                   rl_device='cpu', use_gpu=True, use_gpu_pipeline=True, cfg='test',
@@ -104,12 +185,12 @@ class ValidationTests(unittest.TestCase):
             source = root/'balls.npy'
             data = ball_data(source)
             rows, cases = select_validation_balls(source, 5)
-            self.assertEqual(len(rows), 30)
-            self.assertEqual(len({c['source_row'] for c in cases}), 30)
+            self.assertEqual(len(rows), 45)
+            self.assertEqual(len({c['source_row'] for c in cases}), 45)
             np.testing.assert_array_equal(rows, data[[c['source_row'] for c in cases]])
             np.testing.assert_array_equal(rows, select_validation_balls(source, 5)[0])
             with self.assertRaises(ValueError):
-                select_validation_balls(source, 6)
+                select_validation_balls(source, 11)
             args = self.args(root)
             configure_validation_args(args)
             self.assertFalse(args.use_gpu or args.use_gpu_pipeline or args.train)
@@ -119,9 +200,9 @@ class ValidationTests(unittest.TestCase):
             train = {'params': {'config': {}}}
             output, suite, rows, temporary = prepare_validation(args, cfg, train)
             try:
-                self.assertEqual(len(suite), 18)
-                self.assertEqual([c['seed'] for c in suite[:3]], [123]*3)
-                self.assertEqual(len({(c['ball_index'], c['target']) for c in suite}), 18)
+                self.assertEqual(len(suite), 52)
+                self.assertEqual([c['seed'] for c in suite[7:10]], [130]*3)
+                self.assertEqual(len({(c['ball_index'], c['target']) for c in suite}), 52)
                 self.assertFalse(cfg['env']['enableEarlyTermination'])
                 self.assertEqual(cfg['env']['episodeLength'], 7)
                 self.assertEqual(cfg['name'], 'PhysicsMVAEController')
@@ -179,15 +260,23 @@ class ValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             args = self.args(root)
-            args.validation_shots_per_preset = 5
+            args.validation_shots_per_preset = 3
+            args.validation_random_shots = 100
             args.validation_num_envs = 4
             player, _, launches, rnn = fake_player(num_envs=4)
+            original_step = player.env_step
+            def step(env, action):
+                result = original_step(env, action)
+                physics = player.task._physics_player.task
+                physics._has_racket_ball_contact[physics._ball_generator.sample_idx < 100] = False
+                return result
+            player.env_step = step
             player.normalize_input = True
             player.running_mean_std = torch.nn.Linear(1, 1)
             normalization = player.running_mean_std.state_dict()
             torch.save({'model': player.model.state_dict(), 'running_mean_std': normalization}, args.eval_checkpoint)
             source = root/'balls.npy'
-            ball_data(source)
+            ball_data(source, count=200)
             configure_validation_args(args)
             cfg = {'name': 'PhysicsMVAEController', 'env': {'episodeLength': 600,
                    'vid2player': {'ball_traj_file': str(source)}}}
@@ -198,15 +287,23 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual({p.name for p in output.iterdir()},
                              {'validation_config.json', 'metrics.png', 'values.json'})
             values = json.loads((output/'values.json').read_text())
-            self.assertEqual(values['summary']['overall']['shots'], 90)
-            self.assertEqual(len(launches), 92)  # last batch has two ignored slots
-            self.assertEqual(launches[:6], [0, 0, 0, 1, 1, 1])
-            self.assertEqual(len(rnn), 23)
-            self.assertEqual(len(values['shots']), 90)
-            self.assertEqual([s['case']['target'] for s in values['shots'][:3]], ['left', 'center', 'right'])
+            self.assertEqual(values['summary']['overall']['shots'], 100)
+            self.assertEqual(values['summary']['overall_group'], 'random')
+            self.assertEqual(values['summary']['total_attempts'], 199)
+            self.assertEqual(values['summary']['overall']['contact_rate'], 0)
+            self.assertEqual(values['summary']['by_group']['quartile']['contact_rate'], 1)
+            self.assertEqual(values['summary']['by_group']['tail']['shots'], 18)
+            self.assertEqual(values['summary']['by_preset_target']['left_mid']['center']['shots'], 3)
+            self.assertEqual(len(launches), 200)  # last batch has one ignored slot
+            self.assertEqual(launches[100:106], [100, 100, 100, 101, 101, 101])
+            self.assertEqual(len(rnn), 50)
+            self.assertEqual(len(values['shots']), 199)
+            self.assertEqual([s['case']['target'] for s in values['shots'][100:103]], ['left', 'center', 'right'])
             config = json.loads((output/'validation_config.json').read_text())
             self.assertEqual(config['execution']['num_envs'], 4)
-            self.assertEqual(config['execution']['batches'], 23)
+            self.assertEqual(config['execution']['batches'], 50)
+            self.assertEqual(config['execution']['protocol_version'], 4)
+            self.assertEqual(config['sampling']['random_shots'], 100)
             self.assertFalse(Path(evaluation[3].name).exists())
             with Image.open(output/'metrics.png') as plot:
                 self.assertEqual(plot.size, (2400, 1950))
@@ -266,7 +363,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(args.num_envs, 32)
             args.validation_shots_per_preset = 1
             configure_validation_args(args)
-            self.assertEqual(args.num_envs, 18)
+            self.assertEqual(args.num_envs, 32)
             args.validation_num_envs = -1
             with self.assertRaises(ValueError):
                 configure_validation_args(args)
