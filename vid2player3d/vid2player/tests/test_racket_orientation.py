@@ -92,6 +92,43 @@ class RacketOrientationTests(unittest.TestCase):
         racket[:,3:7] = torch.tensor([math.sqrt(.5),0.,0.,math.sqrt(.5)])
         self.assertEqual(helper.step(racket,ball)[0],.5)
 
+    def test_explicit_combined_mode_matches_default_rewards_and_totals(self):
+        default,racket,ball = self.fixture(2)
+        explicit,_,_ = self.fixture(2, settings={'reward_mode':'preparation_and_impact'})
+        for helper in (default,explicit):
+            helper.eta[:] = helper.dt
+        for _ in range(3):
+            torch.testing.assert_close(default.step(racket,ball),explicit.step(racket,ball))
+        for helper in (default,explicit):
+            helper.record_contact(torch.tensor([True,False]),ball,racket)
+        torch.testing.assert_close(default.step(racket,ball),explicit.step(racket,ball))
+        completed = torch.ones(2,dtype=torch.bool)
+        for key,value in default.stats(completed).items():
+            torch.testing.assert_close(value,explicit.stats(completed)[key])
+
+    def test_impact_only_withholds_miss_rewards_and_preserves_first_impact_and_reset(self):
+        for gate in ('racket_distance','player_reach'):
+            with self.subTest(gate=gate):
+                helper,racket,ball = self.fixture(2, settings={
+                    'reward_mode':'impact_only','gate_mode':gate})
+                helper.eta[:] = helper.dt
+                for _ in range(20):
+                    torch.testing.assert_close(helper.step(racket,ball),torch.zeros(2))
+                torch.testing.assert_close(helper.preparation_paid,torch.zeros(2))
+                torch.testing.assert_close(helper.preparation_total,torch.zeros(2))
+                helper.record_contact(torch.tensor([True,False]),ball,racket)
+                expected = .5 * helper.contact_score * torch.tensor([True,False])
+                self.assertGreater(expected[0],0)
+                torch.testing.assert_close(helper.step(racket,ball),expected)
+                helper.record_contact(torch.tensor([True,False]),ball,racket)
+                torch.testing.assert_close(helper.step(racket,ball),torch.zeros(2))
+                stats = helper.stats(torch.ones(2,dtype=torch.bool))
+                self.assertEqual(stats['return_orientation_preparation_sum'],0)
+                torch.testing.assert_close(stats['return_orientation_impact_sum'],expected.sum())
+                helper.reset(torch.tensor([0]))
+                helper.record_contact(torch.tensor([True,False]),ball,racket)
+                torch.testing.assert_close(helper.step(racket,ball),expected)
+
     def test_preparation_credit_is_timestep_normalized(self):
         totals=[]
         for dt in [1/30,1/60]:
@@ -109,7 +146,8 @@ class RacketOrientationTests(unittest.TestCase):
         for settings in [False,{'typo':1},{'preparation_s':0},{'flight_time_s':-1},
                          {'angle_tolerance_deg':-1},{'angle_tolerance_deg':90},
                          {'angle_tolerance_deg':45},{'angle_falloff_deg':0},
-                         {'max_distance_m':float('nan')},{'flight_time_s':True}]:
+                         {'max_distance_m':float('nan')},{'flight_time_s':True},
+                         {'reward_mode':'typo'},{'reward_mode':False}]:
             with self.subTest(settings=settings),self.assertRaises(ValueError):
                 resolve_orientation(settings)
         helper,racket,ball = self.fixture(2)

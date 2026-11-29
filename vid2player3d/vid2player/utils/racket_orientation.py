@@ -36,6 +36,7 @@ class OrientationSettings:
     reach_falloff_m: float = .50
     movement_speed_mps: float = 4.
     max_preview_error_m: float = 1.
+    reward_mode: str = 'preparation_and_impact'
 
 
 def resolve_orientation(config=None):
@@ -52,12 +53,14 @@ def resolve_orientation(config=None):
         raise ValueError('orientation.gate_mode must be racket_distance or player_reach')
     if result.score_mode not in ('positive', 'signed'):
         raise ValueError('orientation.score_mode must be positive or signed')
+    if result.reward_mode not in ('preparation_and_impact', 'impact_only'):
+        raise ValueError('orientation.reward_mode must be preparation_and_impact or impact_only')
     if result.face_mode not in ('unsigned', 'lateral'):
         raise ValueError('orientation.face_mode must be unsigned or lateral')
     if result.face_mode == 'lateral' and result.gate_mode != 'player_reach':
         raise ValueError('Lateral face selection requires player_reach')
     for name, value in vars(result).items():
-        if name in ('gate_mode', 'score_mode', 'face_mode'):
+        if name in ('gate_mode', 'score_mode', 'face_mode', 'reward_mode'):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError('orientation.' + name + ' must be finite and numeric')
@@ -98,7 +101,10 @@ class RacketOrientationReward:
     distance gate and positive score remain defaults for archived YAMLs.
     Integrate against the time window's area, with a .5 absolute preparation cap.
     First accepted impact contributes in [-.5,.5] in signed mode. Misses receive
-    preparation feedback too, independently of clean contact.
+    preparation feedback too, independently of clean contact, by default.
+    reward_mode=impact_only disables preparation payments and their reward totals;
+    impact keeps its original half-budget, with no rescaling. Preparation geometry
+    and face diagnostics remain available in either mode.
 
     Opt-in lateral face selection freezes the court-relative stroke at the
     opportunity lock. On the wrong face, wrong_face_scale multiplies the
@@ -317,6 +323,8 @@ class RacketOrientationReward:
         preparation = torch.where(self.valid & ~self.contact_seen, preparation, 0.)
         preparation = torch.nan_to_num(preparation, nan=0., posinf=0., neginf=0.)
         preparation = preparation.sign() * torch.minimum(preparation.abs(), (.5 - self.preparation_paid).clamp_min(0))
+        if s.reward_mode == 'impact_only':
+            preparation = torch.zeros_like(preparation)
         # Spend an absolute budget: alternating signs cannot replenish it.
         self.preparation_paid += preparation.abs()
         self.preparation_total += preparation

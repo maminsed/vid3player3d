@@ -114,17 +114,20 @@ class OrientationFaceTests(unittest.TestCase):
         helper.record_contact(torch.ones(4,dtype=torch.bool),ball,racket)
         torch.testing.assert_close(helper.contact_alignment,original)
 
-    def test_2_8_opts_in_without_changing_other_rewards(self):
+    def test_lateral_configs_and_backward_compatible_reward_modes(self):
         cfg=yaml.safe_load((ROOT/'cfg/controller/usopen_train_stage_2/high_level_2_8.yaml').read_text())
         settings=resolve_orientation(cfg['env']['vid2player']['return_curriculum']['orientation'])
         self.assertEqual(settings.face_mode,'lateral')
         self.assertEqual(settings.wrong_face_scale,0.)
         self.assertEqual(settings.score_mode,'positive')
         for path in (ROOT/'cfg/controller').rglob('*.yaml'):
-            if path.name=='high_level_2_8.yaml':continue
             data=yaml.safe_load(path.read_text()) or {}
             orientation=data.get('env',{}).get('vid2player',{}).get('return_curriculum',{}).get('orientation',{})
-            self.assertEqual(resolve_orientation(orientation).face_mode,'unsigned',str(path))
+            settings=resolve_orientation(orientation)
+            lateral=path.name in ('high_level_2_8.yaml','high_level_2_9.yaml','high_level_2_10.yaml')
+            self.assertEqual(settings.face_mode,'lateral' if lateral else 'unsigned',str(path))
+            self.assertEqual(settings.reward_mode,
+                'impact_only' if path.name=='high_level_2_10.yaml' else 'preparation_and_impact',str(path))
 
 
 if __name__=='__main__':unittest.main()
