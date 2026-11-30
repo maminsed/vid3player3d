@@ -675,10 +675,14 @@ def evaluate_controller(player, args, evaluation):
     save_metrics_plot(output/'metrics.png',metrics,fps)
     print('Saving slow-motion shot close-up...')
     try:
+        orientation = getattr(task, '_racket_orientation', None)
+        face_sign = (int(orientation.face_sign[0].item())
+                     if orientation is not None and orientation.settings.face_mode == 'lateral' else 0)
         config['shot_closeup'] = closeup.export(
             output/'shot_closeup.mp4', physics_samples, contact_step, physics.dt,
             float(physics.sim_params.dt), task.cfg_v2p.get('righthand', True),
-            metrics[contact_step-1]['swing_type'] if contact_step is not None else None)
+            metrics[contact_step-1]['swing_type'] if contact_step is not None else None,
+            orientation_face_sign=face_sign)
     except Exception as error:
         config['shot_closeup'] = {'file': None, 'error': str(error), 'device': str(player.device)}
         config_path.write_text(json.dumps(config,indent=2,allow_nan=False)+'\n')

@@ -144,9 +144,23 @@ class ShotCloseupTests(unittest.TestCase):
             head_faces = renderer.faces.cpu().numpy()[racket_mask]
             head = vertices[0, np.unique(head_faces)]
             np.testing.assert_allclose(head.mean(0), [.6, .5, 1.], atol=1e-6)
+            # +Y in the racket frame becomes -X after this wrist rotation.
+            # Check both visible caps and both reward selections, including the
+            # unclassified case, against actual rasterized pixels.
+            for visible_sign in (-1, 1):
+                camera = dict(target=[.6, .5, 1.], half_height_m=.25,
+                              basis=[[0, -visible_sign, 0], [0, 0, 1], [visible_sign, 0, 0]])
+                for selected_sign in (-1, 0, 1):
+                    pixels = renderer.render_batch(frames[:1], camera, selected_sign)[0].astype(float)
+                    cyan = (pixels[..., 1] > 2 * pixels[..., 0]) & (pixels[..., 2] > 2 * pixels[..., 0])
+                    # Sample above the handle where neither cap is occluded.
+                    self.assertEqual(bool(cyan[140, 320]), selected_sign == visible_sign,
+                                     (visible_sign, selected_sign, pixels[140, 320].tolist()))
             output = root/'shot_closeup.mp4'
-            metadata = renderer.export(output, [sample], 1, 1 / 30, 1 / 60, True, 1)
+            metadata = renderer.export(output, [sample], 1, 1 / 30, 1 / 60, True, 1,
+                                       orientation_face_sign=1)
             self.assertEqual(metadata['frame_count'], 2)
+            self.assertEqual(metadata['orientation_face_sign'], 1)
             self.assertEqual(metadata['fps'], 15)
             with imageio.get_reader(str(output)) as reader:
                 images = list(reader.iter_data())

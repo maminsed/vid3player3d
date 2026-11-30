@@ -11,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 import imageio.v2 as imageio
-from vid2player.utils import controller_viewer
+from vid2player.utils import controller_viewer, shot_closeup
 
 from vid2player.utils.controller_evaluation import (
     configure_eval_args, prepare_evaluation, select_ball_case, CourtRenderer, evaluate_controller, phase_metrics,
@@ -277,7 +277,10 @@ class ControllerEvaluationTests(unittest.TestCase):
     def test_closeup_failure_preserves_completed_diagnostics(self):
         self.recording_loop(export_failure=True)
 
-    def recording_loop(self, viewer_steps=None, export_failure=False):
+    def test_closeup_uses_locked_lateral_reward_face(self):
+        self.recording_loop(orientation_face_sign=-1)
+
+    def recording_loop(self, viewer_steps=None, export_failure=False, orientation_face_sign=None):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);output=root/'eval';output.mkdir()
             model=torch.nn.Linear(1,1)
@@ -324,6 +327,14 @@ class ControllerEvaluationTests(unittest.TestCase):
                 _est_bounce_in=torch.zeros(1,dtype=torch.bool),_root_pos=torch.tensor([[0.,-13.,1.]]),
                 obs_buf=torch.zeros(1,1),_compute_observations=lambda:None)
             task._racket_normal[:,1]=1
+            if orientation_face_sign is not None:
+                from vid2player.utils.contact_quality import StringBedGeometry
+                from vid2player.utils.racket_orientation import RacketOrientationReward
+                task._racket_orientation = RacketOrientationReward(
+                    1, 'cpu', {'face_mode': 'lateral', 'gate_mode': 'player_reach'},
+                    StringBedGeometry((0, 0, 0), (0, 1, 0), .15, .015), .033, 1/30)
+                task._racket_orientation.face_sign[:] = orientation_face_sign
+                task._racket_orientation.locked[:] = True
             physics._rigid_body_pos[:,:,1]=-13
             physics._rigid_body_pos[:,:,2]=torch.linspace(.8,1.8,6)
             task._racket_pos[:,1:]=torch.tensor([-13.,1.])
@@ -388,6 +399,8 @@ class ControllerEvaluationTests(unittest.TestCase):
                 export_args = closeup_type.return_value.export.call_args.args
                 self.assertEqual(export_args[0], output/'shot_closeup.mp4')
                 self.assertEqual(len(export_args[1]), 2 * len(steps))
+                self.assertEqual(closeup_type.return_value.export.call_args.kwargs['orientation_face_sign'],
+                                 orientation_face_sign or 0)
             saved_config=json.loads((output/'evaluation_config.json').read_text())
             if export_failure:
                 self.assertEqual(saved_config['shot_closeup']['error'], 'CUDA rasterizer failed')

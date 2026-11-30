@@ -122,15 +122,16 @@ class ShotCloseupRenderer:
         compiler = root.find('compiler')
         meshdir = compiler.get('meshdir', '') if compiler is not None else ''
         mesh_assets = {m.get('name'): m for m in root.findall('./asset/mesh')}
-        vertices, faces, ids, colors = [], [], [], []
+        vertices, faces, ids, colors, face_sides = [], [], [], [], []
         self.fit_parts = []
 
-        def add(mesh, body_id, color, fit=True):
+        def add(mesh, body_id, color, fit=True, racket_face_sides=None):
             offset = sum(len(v) for v in vertices)
             vertices.append(np.asarray(mesh.vertices))
             faces.append(np.asarray(mesh.faces) + offset)
             ids.extend([body_id] * len(mesh.vertices))
             colors.extend([color] * len(mesh.faces))
+            face_sides.extend([0] * len(mesh.faces) if racket_face_sides is None else racket_face_sides)
             self.fit_parts.extend([fit] * len(mesh.vertices))
 
         for body in root.findall('.//body'):
@@ -165,9 +166,18 @@ class ShotCloseupRenderer:
             ends = np.fromstring(geom.get('fromto'), sep=' ').reshape(2, 3)
             radius = float(geom.get('size').split()[0])
             mesh = trimesh.creation.cylinder(radius=radius, segment=ends, sections=24)
-            mesh.vertices = rotation.apply(mesh.vertices) + attachment
             is_head = np.linalg.norm(ends[1] - ends[0]) <= 2 * radius
-            add(mesh, wrist_id, [.95, .72, .16] if is_head else [.85, .85, .85])
+            sides = None
+            if is_head:
+                # The reward's +normal runs from the first XML endpoint to the
+                # second. Classify caps before moving into the wrist frame.
+                axis = ends[1] - ends[0]
+                axis /= np.linalg.norm(axis)
+                alignment = mesh.face_normals @ axis
+                sides = np.where(np.abs(alignment) > .99, np.sign(alignment), 0).astype(int)
+            mesh.vertices = rotation.apply(mesh.vertices) + attachment
+            add(mesh, wrist_id, [.95, .72, .16] if is_head else [.85, .85, .85],
+                racket_face_sides=sides)
             if is_head:
                 head = rotation.apply(ends.mean(0)) + attachment
         if head is None:
@@ -179,6 +189,7 @@ class ShotCloseupRenderer:
         self.faces = torch.tensor(np.concatenate(faces), dtype=torch.int64, device=self.device)
         self.body_ids = torch.tensor(ids, dtype=torch.long, device=self.device)
         self.colors = torch.tensor(colors, dtype=torch.float32, device=self.device)
+        self.racket_face_sides = torch.tensor(face_sides, dtype=torch.int8, device=self.device)
         self.fit_parts = torch.tensor(self.fit_parts, dtype=torch.bool, device=self.device)
 
     def world_vertices(self, frames):
@@ -191,7 +202,7 @@ class ShotCloseupRenderer:
                                 dtype=torch.float32, device=self.device)[:, self.body_ids]
         return poses[..., :3] + rotate_vector_xyzw(poses[..., 3:7], self.vertices)
 
-    def render_batch(self, frames, camera):
+    def render_batch(self, frames, camera, orientation_face_sign=0):
         from pytorch3d.renderer import rasterize_meshes
         from pytorch3d.structures import Meshes
         vertices = self.world_vertices(frames)
@@ -212,19 +223,26 @@ class ShotCloseupRenderer:
         light = torch.tensor([.3, -.5, .8], device=self.device)
         light /= light.norm()
         shades = .5 + .5 * (normals @ light).abs()
-        face_colors = (self.colors[None] * shades[..., None]).reshape(-1, 3)
+        colors = self.colors
+        if orientation_face_sign in (-1, 1):
+            colors = torch.where((self.racket_face_sides == orientation_face_sign)[:, None],
+                                 colors.new_tensor([.10, .85, 1.]), colors)
+        face_colors = (colors[None] * shades[..., None]).reshape(-1, 3)
         indices = pix[..., 0]
         image = face_colors[indices.clamp_min(0)]
         image[indices < 0] = image.new_tensor([.09, .11, .13])
         return (image.clamp(0, 1) * 255).byte().cpu().numpy()
 
-    def export(self, path, samples, contact_step, control_dt, physics_dt, righthand, decoded_swing=None):
+    def export(self, path, samples, contact_step, control_dt, physics_dt, righthand, decoded_swing=None,
+               orientation_face_sign=0):
         import imageio.v2 as imageio
         from vid2player.utils.controller_evaluation import _font
         frames, center, reason = select_shot_frames(samples, contact_step, control_dt, self.racket_center)
         metadata = dict(file=Path(path).name, backend='pytorch3d', device=str(self.device),
                         resolution=list(self.size), slowdown=4, fps=1 / (4 * physics_dt),
                         source_physics_dt_s=physics_dt, frame_count=len(frames),
+                        orientation_face_sign=orientation_face_sign,
+                        racket_face_colors={'rewarded': 'cyan', 'other': 'gold'},
                         center_time_s=center, selection=reason, decoded_swing_type=decoded_swing,
                         frame_numbering='physics_frame 0 is initial pre-state; control_step is 1-based; physics_interval is 0-based')
         if not frames:
@@ -243,13 +261,15 @@ class ShotCloseupRenderer:
                                     macro_block_size=16, ffmpeg_params=['-preset', 'fast']) as writer:
                 for begin in range(0, len(frames), 4):
                     batch = frames[begin:begin + 4]
-                    for pixels, frame in zip(self.render_batch(batch, camera), batch):
+                    for pixels, frame in zip(self.render_batch(batch, camera, orientation_face_sign), batch):
                         image = Image.new('RGB', self.size, (16, 20, 24))
                         image.paste(Image.fromarray(pixels), (0, 72))
                         draw = ImageDraw.Draw(image)
                         lines = [f"Physics frame {frame['physics_frame']} | control step {frame['control_step']} | interval {frame['physics_interval']} ({frame['boundary']})",
                                  f"t={frame['time_s']:.4f}s | 4x slow | {camera['side']} view | {camera['stroke']}",
                                  'Closest approach - no contact' if 'no_contact' in reason else f'Shot at t={center:.4f}s']
+                        lines[2] += (' | Cyan: rewarded face' if orientation_face_sign in (-1, 1)
+                                     else ' | Rewarded face: unselected')
                         for i, line in enumerate(lines):
                             draw.text((8, 3 + i * 22), line, font=font, fill='white')
                         writer.append_data(np.asarray(image))
