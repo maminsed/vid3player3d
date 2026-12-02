@@ -14,7 +14,7 @@ from vid2player.utils.racket_orientation import resolve_orientation
 
 
 COMPONENTS = ('pos', 'contact', 'forward', 'net', 'court', 'target')
-OPTIONAL_COMPONENTS = ('vertical',) + QUALITY_COMPONENTS + ('orientation',)
+OPTIONAL_COMPONENTS = ('vertical',) + QUALITY_COMPONENTS + ('orientation', 'orientation_preparation')
 
 
 class ReturnCurriculum:
@@ -29,7 +29,10 @@ class ReturnCurriculum:
         self.needs_contact_quality = any(k in self.components for k in QUALITY_COMPONENTS)
         self.contact_quality = (resolve_contact_quality(config.get('contact_quality'))
                                 if self.needs_contact_quality or 'contact_quality' in config else None)
-        self.needs_orientation = 'orientation' in self.components
+        # Opt in by adding orientation_preparation to weights or its schedule.
+        # In this mode orientation means impact only; old configs keep the sum.
+        self.separate_orientation_preparation = 'orientation_preparation' in self.components
+        self.needs_orientation = 'orientation' in self.components or self.separate_orientation_preparation
         self.orientation_settings = (resolve_orientation(config.get('orientation'))
                                      if self.needs_orientation or 'orientation' in config else None)
         unknown = set(weights) - set(self.components)
@@ -118,13 +121,15 @@ class ReturnCurriculum:
         return self.hit & ~self.landing_seen & (self.contact_age * self.dt < self.max_post_contact_s)
 
     def step(self, ball, velocity, contact_now, bounce_now, bounce_pos, target, estimate_valid,
-             contact_quality=None, orientation_reward=None):
+             contact_quality=None, orientation_reward=None, orientation_preparation_reward=None):
         """Return event components and optional bounded orientation preparation."""
         if self.needs_contact_quality and (contact_quality is None or
                 any(k not in contact_quality for k in self.quality_totals)):
             raise ValueError('Opt-in contact rewards require first-impact physics quality scores')
         if self.needs_orientation and orientation_reward is None:
             raise ValueError('Orientation reward requires physical preparation/impact scores')
+        if self.separate_orientation_preparation and orientation_preparation_reward is None:
+            raise ValueError('Separate orientation preparation requires its physical reward')
         had_contact = self.hit.clone()
         self.contact_age[had_contact] += 1
         finite = torch.isfinite(ball).all(-1) & torch.isfinite(velocity).all(-1)
@@ -190,7 +195,13 @@ class ReturnCurriculum:
         if self.needs_orientation:
             value = torch.nan_to_num(orientation_reward, nan=0., posinf=0., neginf=0.).clamp(-1, 1)
             self.orientation_total.add_(value)
-            events.append(value)
+            if 'orientation' in self.components:
+                events.append(value)
+            if self.separate_orientation_preparation:
+                preparation = torch.nan_to_num(orientation_preparation_reward,
+                    nan=0., posinf=0., neginf=0.).clamp(-1, 1)
+                self.orientation_total.add_(preparation)
+                events.append(preparation)
         return torch.stack(events, dim=-1)
 
     def stats(self, completed, boundary):

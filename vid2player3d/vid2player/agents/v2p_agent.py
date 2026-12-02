@@ -3,7 +3,7 @@ from rl_games.common import a2c_common
 
 import vid2player.learning.common_agent as common_agent 
 from vid2player.utils.common import AverageMeter, get_eta_str
-from vid2player.utils.training_io import write_epoch_metrics, write_run_config
+from vid2player.utils.training_io import initialize_training_progress, write_epoch_metrics, write_run_config
 
 import torch 
 import time
@@ -103,8 +103,7 @@ class V2PAgent(common_agent.CommonAgent):
         self.best_mean_rewards = -100500
         start_time = time.time()
         total_time = 0
-        if not self.config.get('load_checkpoint', False):
-            self.frame = 0
+        initialize_training_progress(self)
         self.obs = self.env_reset()
         self.curr_frames = self.batch_size_envs
 

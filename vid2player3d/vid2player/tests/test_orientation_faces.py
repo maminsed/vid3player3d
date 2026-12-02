@@ -64,7 +64,7 @@ class OrientationFaceTests(unittest.TestCase):
         self.assertFalse(helper.stroke.any())
 
     def test_wrong_face_scale_and_archived_score(self):
-        for scale in [-1.,-.25,0.,.5,1.]:
+        for scale in [-1.,-.5,-.25,0.,.5,1.]:
             helper,racket,ball,_ = self.fixture(scale)
             scores=helper.score(racket,ball,ball[:,:3])
             torch.testing.assert_close(scores,torch.tensor([1.,scale,1.,scale]))
@@ -103,6 +103,19 @@ class OrientationFaceTests(unittest.TestCase):
         self.assertEqual(helper.contact_plane_score[1],0)
         self.assertEqual(helper.preparation_face_steps[1],0)
 
+    def test_negative_wrong_face_impact_survives_curriculum_weighting(self):
+        helper, racket, ball, _ = self.fixture(-.5)
+        helper.record_contact(torch.ones(4,dtype=torch.bool), ball, racket)
+        helper.settings = resolve_orientation({**vars(helper.settings), 'reward_mode':'impact_only'})
+        impact = helper.step(racket, ball)
+        torch.testing.assert_close(impact, torch.tensor([.5,-.25,.5,-.25]))
+        obj = archived.ReturnCurriculum(4, 'cpu', {}, {'orientation':.2}, {}, ball_radius=.0335)
+        mask = torch.zeros(4,dtype=torch.bool)
+        events = obj.step(ball[:,:3], ball[:,7:10], ~mask, mask,
+            ball[:,:3], helper.target, mask, orientation_reward=impact)
+        torch.testing.assert_close(events[:,-1]*obj.weights['orientation'],
+                                   torch.tensor([.1,-.05,.1,-.05]))
+
     def test_crossover_diagnostic_and_first_contact_latch(self):
         helper,racket,ball,prepare=self.fixture()
         moved=racket[:,:3].clone();moved[:,0]=-2.
@@ -124,7 +137,7 @@ class OrientationFaceTests(unittest.TestCase):
             data=yaml.safe_load(path.read_text()) or {}
             orientation=data.get('env',{}).get('vid2player',{}).get('return_curriculum',{}).get('orientation',{})
             settings=resolve_orientation(orientation)
-            lateral=path.name in ('high_level_2_8.yaml','high_level_2_9.yaml','high_level_2_10.yaml')
+            lateral=path.name in ('high_level_2_8.yaml','high_level_2_9.yaml','high_level_2_10.yaml','high_level_2_11.yaml')
             self.assertEqual(settings.face_mode,'lateral' if lateral else 'unsigned',str(path))
             self.assertEqual(settings.reward_mode,
                 'impact_only' if path.name=='high_level_2_10.yaml' else 'preparation_and_impact',str(path))

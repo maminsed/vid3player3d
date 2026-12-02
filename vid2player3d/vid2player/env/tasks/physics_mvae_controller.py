@@ -448,6 +448,9 @@ class PhysicsMVAEController():
             if self._return_curriculum.needs_orientation:
                 quality['orientation_reward'] = self._racket_orientation.step(
                     racket_state_snapshot(player), player._ball_root_states)
+                if self._return_curriculum.separate_orientation_preparation:
+                    quality['orientation_reward'] = self._racket_orientation.impact_reward
+                    quality['orientation_preparation_reward'] = self._racket_orientation.preparation_reward
             events = self._return_curriculum.step(
                 self._ball_pos, self._ball_vel, player._has_racket_ball_contact_now,
                 getattr(player, '_has_ground_impact_now', player._has_bounce_now),

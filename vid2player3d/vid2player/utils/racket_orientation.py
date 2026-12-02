@@ -133,6 +133,9 @@ class RacketOrientationReward:
         self.times = torch.arange(100, device=device) * dt
         self.preparation_total = torch.zeros(count, device=device)
         self.impact_total = torch.zeros(count, device=device)
+        # Expose each step's terms for independently weighted curriculum components.
+        self.preparation_reward = torch.zeros(count, device=device)
+        self.impact_reward = torch.zeros(count, device=device)
         self.impact_angle = torch.zeros(count, device=device)
         self.active_steps = torch.zeros(count, device=device)
         self.last_time_gate = torch.zeros(count, device=device)
@@ -156,7 +159,8 @@ class RacketOrientationReward:
         self.root[ids] = 0
         self.opportunity_valid[ids] = self.locked[ids] = False
         for buffer in (self.start, self.end, self.now, self.preparation_total,
-                       self.impact_total, self.impact_angle, self.active_steps,
+                       self.impact_total, self.preparation_reward, self.impact_reward,
+                       self.impact_angle, self.active_steps,
                        self.last_time_gate, self.last_reach_gate, self.stroke, self.face_sign,
                        self.contact_alignment, self.contact_plane_score,
                        self.preparation_face_steps, self.preparation_wrong_steps,
@@ -337,6 +341,8 @@ class RacketOrientationReward:
         self.active_steps += (self.valid & ~self.contact_seen & (time_gate > 0) & (distance_gate > 0)).float()
         impact = .5 * self.contact_score * self.contact_now
         self.impact_total += impact
+        self.preparation_reward.copy_(preparation)
+        self.impact_reward.copy_(impact)
         # Consuming the event here also makes repeated reward reads harmless.
         self.contact_now.zero_()
         return preparation + impact
