@@ -35,6 +35,9 @@ class ReturnCurriculum:
         self.needs_orientation = 'orientation' in self.components or self.separate_orientation_preparation
         self.orientation_settings = (resolve_orientation(config.get('orientation'))
                                      if self.needs_orientation or 'orientation' in config else None)
+        self.gate_contact_rewards = bool(self.orientation_settings and
+                                        self.orientation_settings.contact_gate_enabled)
+        self.needs_orientation |= self.gate_contact_rewards
         unknown = set(weights) - set(self.components)
         if unknown:
             raise ValueError('Unknown return reward weights: ' + str(sorted(unknown)))
@@ -89,6 +92,7 @@ class ReturnCurriculum:
             setattr(self, name, torch.zeros(count, dtype=torch.bool, device=device))
         self.contact_vy = torch.zeros(count, device=device)
         self.contact_age = torch.zeros(count, device=device, dtype=torch.long)
+        self.contact_eligibility = torch.zeros(count, device=device)
         self.target_error = torch.zeros(count, device=device)
         self.quality_totals = {k: torch.zeros(count, device=device)
                                for k in QUALITY_COMPONENTS if k in self.components}
@@ -112,6 +116,7 @@ class ReturnCurriculum:
             getattr(self, name)[ids] = False
         self.contact_vy[ids] = self.target_error[ids] = 0
         self.contact_age[ids] = 0
+        self.contact_eligibility[ids] = 0
         for value in self.quality_totals.values():
             value[ids] = 0
         if self.needs_orientation:
@@ -121,7 +126,8 @@ class ReturnCurriculum:
         return self.hit & ~self.landing_seen & (self.contact_age * self.dt < self.max_post_contact_s)
 
     def step(self, ball, velocity, contact_now, bounce_now, bounce_pos, target, estimate_valid,
-             contact_quality=None, orientation_reward=None, orientation_preparation_reward=None):
+             contact_quality=None, orientation_reward=None, orientation_preparation_reward=None,
+             contact_eligibility=None):
         """Return event components and optional bounded orientation preparation."""
         if self.needs_contact_quality and (contact_quality is None or
                 any(k not in contact_quality for k in self.quality_totals)):
@@ -130,10 +136,15 @@ class ReturnCurriculum:
             raise ValueError('Orientation reward requires physical preparation/impact scores')
         if self.separate_orientation_preparation and orientation_preparation_reward is None:
             raise ValueError('Separate orientation preparation requires its physical reward')
+        if self.gate_contact_rewards and contact_eligibility is None:
+            raise ValueError('Face-gated rewards require pre-impact contact eligibility')
         had_contact = self.hit.clone()
         self.contact_age[had_contact] += 1
         finite = torch.isfinite(ball).all(-1) & torch.isfinite(velocity).all(-1)
         first_contact = contact_now & ~had_contact & finite
+        if self.gate_contact_rewards:
+            eligibility = torch.nan_to_num(contact_eligibility, nan=0., posinf=0., neginf=0.).clamp(0, 1)
+            self.contact_eligibility.copy_(torch.where(first_contact, eligibility, self.contact_eligibility))
         vy = torch.nan_to_num(velocity[:, 1], nan=0., posinf=0., neginf=0.)
         self.contact_vy = torch.where(first_contact, vy, self.contact_vy)
         self.forward |= first_contact & (vy > 0)
@@ -182,6 +193,13 @@ class ReturnCurriculum:
                 -vy / self.forward_speed).clamp(0, 1)
         events = [first_contact.float(), first_contact * forward_reward,
                   net.float(), court, target_reward]
+        if self.gate_contact_rewards:
+            # Preserve negative forward penalties and all physical event/stat
+            # latches. Later positive return bonuses inherit first-hit eligibility.
+            gate = self.contact_eligibility
+            events = [events[0] * gate,
+                      first_contact * (forward_reward.clamp_min(0) * gate + forward_reward.clamp_max(0)),
+                      events[2] * gate, events[3] * gate, events[4] * gate]
         if 'vertical' in self.components:
             # A penalty avoids granting a free bonus to flat backward/weak hits.
             # Zero inside a broad band; at most -1 beyond it. No flight modifications.
@@ -191,7 +209,7 @@ class ReturnCurriculum:
             score = torch.nan_to_num(contact_quality[name], nan=0., posinf=0., neginf=0.).clamp(0, 1)
             value = torch.where(first_contact, score, torch.zeros_like(score))
             total.add_(value)
-            events.append(value)
+            events.append(value * self.contact_eligibility if self.gate_contact_rewards else value)
         if self.needs_orientation:
             value = torch.nan_to_num(orientation_reward, nan=0., posinf=0., neginf=0.).clamp(-1, 1)
             self.orientation_total.add_(value)

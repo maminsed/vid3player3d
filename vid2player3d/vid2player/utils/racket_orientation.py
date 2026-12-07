@@ -18,6 +18,9 @@ class OrientationSettings:
     score_mode: str = 'positive'
     face_mode: str = 'unsigned'
     wrong_face_scale: float = 1.
+    contact_gate_enabled: bool = False
+    edge_exclusion_deg: float = 5.
+    edge_transition_deg: float = 5.
     angle_tolerance_deg: float = 30.
     angle_falloff_deg: float = 60.
     angle_zero_deg: float = 60.
@@ -51,8 +54,12 @@ def resolve_orientation(config=None):
             raise ValueError('Invalid orientation options: ' + str(error)) from error
     if result.gate_mode not in ('racket_distance', 'player_reach'):
         raise ValueError('orientation.gate_mode must be racket_distance or player_reach')
-    if result.score_mode not in ('positive', 'signed'):
-        raise ValueError('orientation.score_mode must be positive or signed')
+    if result.score_mode not in ('positive', 'signed', 'signed_alignment'):
+        raise ValueError('orientation.score_mode must be positive, signed or signed_alignment')
+    if not isinstance(result.contact_gate_enabled, bool):
+        raise ValueError('orientation.contact_gate_enabled must be boolean')
+    if (result.contact_gate_enabled or result.score_mode == 'signed_alignment') and result.face_mode != 'lateral':
+        raise ValueError('Signed alignment and contact gating require lateral face selection')
     if result.reward_mode not in ('preparation_and_impact', 'impact_only'):
         raise ValueError('orientation.reward_mode must be preparation_and_impact or impact_only')
     if result.face_mode not in ('unsigned', 'lateral'):
@@ -60,7 +67,7 @@ def resolve_orientation(config=None):
     if result.face_mode == 'lateral' and result.gate_mode != 'player_reach':
         raise ValueError('Lateral face selection requires player_reach')
     for name, value in vars(result).items():
-        if name in ('gate_mode', 'score_mode', 'face_mode', 'reward_mode'):
+        if name in ('gate_mode', 'score_mode', 'face_mode', 'reward_mode', 'contact_gate_enabled'):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError('orientation.' + name + ' must be finite and numeric')
@@ -84,6 +91,8 @@ def resolve_orientation(config=None):
         raise ValueError('orientation full-credit margins must be smaller than preparation/late margins')
     if result.forward_min_m >= result.forward_max_m or result.min_height_m >= result.max_height_m:
         raise ValueError('orientation reachability bounds must be increasing')
+    if result.edge_exclusion_deg + result.edge_transition_deg >= 90:
+        raise ValueError('Orientation edge exclusion plus transition must be less than 90 degrees')
     return result
 
 
@@ -119,6 +128,7 @@ class RacketOrientationReward:
         self.preparation_paid = torch.zeros(count, device=device)
         self.contact_seen = torch.zeros(count, device=device, dtype=torch.bool)
         self.contact_score = torch.zeros(count, device=device)
+        self.contact_eligibility = torch.zeros(count, device=device)
         self.contact_now = torch.zeros(count, device=device, dtype=torch.bool)
         self.eta = torch.zeros(count, device=device)
         self.valid = self.contact_seen.clone()
@@ -153,6 +163,7 @@ class RacketOrientationReward:
 
     def reset(self, ids):
         self.preparation_paid[ids] = self.contact_score[ids] = 0
+        self.contact_eligibility[ids] = 0
         self.contact_seen[ids] = self.contact_now[ids] = self.valid[ids] = False
         self.eta[ids] = 0
         self.position[ids] = self.target[ids] = 0
@@ -275,6 +286,9 @@ class RacketOrientationReward:
 
     def score(self, racket, ball, intercept):
         cosine, finite = self._alignment(racket, ball, intercept)
+        if self.settings.score_mode == 'signed_alignment':
+            # Unclassified strokes receive no signed-face supervision.
+            return torch.where(finite, self.face_sign * cosine, torch.zeros_like(cosine))
         result = self._plane_score(torch.acos(cosine.abs()) * (180 / math.pi))
         if self.settings.face_mode == 'lateral':
             wrong = (self.face_sign != 0) & (self.face_sign * cosine < 0)
@@ -285,6 +299,15 @@ class RacketOrientationReward:
 
     def record_contact(self, accepted, ball_pre, racket_pre):
         first = accepted & ~self.contact_seen
+        if self.settings.contact_gate_enabled:
+            cosine, finite = self._alignment(racket_pre, ball_pre, ball_pre[:, :3])
+            # Zero for wrong/unknown faces and within 5 degrees of edge-on by
+            # default; smoothly reach full credit another 5 degrees inward.
+            angle = torch.acos((self.face_sign * cosine).clamp(-1, 1)) * (180 / math.pi)
+            gate = smoothstep((90 - self.settings.edge_exclusion_deg - angle)
+                              / self.settings.edge_transition_deg)
+            gate = torch.where(finite & (self.face_sign != 0), gate, torch.zeros_like(gate))
+            self.contact_eligibility.copy_(torch.where(first, gate, self.contact_eligibility))
         score = self.score(racket_pre, ball_pre, ball_pre[:, :3])
         self.contact_score.copy_(torch.where(first, score, self.contact_score))
         self.contact_now |= first

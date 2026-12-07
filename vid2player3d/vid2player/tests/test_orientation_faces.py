@@ -137,7 +137,8 @@ class OrientationFaceTests(unittest.TestCase):
             data=yaml.safe_load(path.read_text()) or {}
             orientation=data.get('env',{}).get('vid2player',{}).get('return_curriculum',{}).get('orientation',{})
             settings=resolve_orientation(orientation)
-            lateral=path.name in ('high_level_2_8.yaml','high_level_2_9.yaml','high_level_2_10.yaml','high_level_2_11.yaml')
+            lateral=path.name in ('high_level_8.yaml','high_level_9.yaml','high_level_10.yaml',
+                                 'high_level_2_8.yaml','high_level_2_9.yaml','high_level_2_10.yaml','high_level_2_11.yaml')
             self.assertEqual(settings.face_mode,'lateral' if lateral else 'unsigned',str(path))
             self.assertEqual(settings.reward_mode,
                 'impact_only' if path.name=='high_level_2_10.yaml' else 'preparation_and_impact',str(path))
