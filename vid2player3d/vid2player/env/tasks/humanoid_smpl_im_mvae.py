@@ -898,7 +898,9 @@ class HumanoidSMPLIMMVAE(HumanoidSMPL):
                     quality.record(hit, previous_ball, racket_pre,
                                    racket_state_snapshot(self), self.sim_params.dt)
                 if orientation is not None:
-                    orientation.record_contact(hit, previous_ball, racket_pre)
+                    orientation.record_contact(
+                        hit, previous_ball, racket_pre,
+                        clean_contact=quality.scores['clean_contact'] if quality is not None else None)
                 if record:
                     diagnostic['accepted_contact'] = hit.clone()
                 self._has_racket_ball_contact_now |= hit

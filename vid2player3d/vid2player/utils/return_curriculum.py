@@ -26,9 +26,6 @@ class ReturnCurriculum:
         # Append opt-in terms so older configs retain their exact component arrays.
         self.components = COMPONENTS + tuple(k for k in OPTIONAL_COMPONENTS
             if k in weights or k in config.get('weights_schedule', {}))
-        self.needs_contact_quality = any(k in self.components for k in QUALITY_COMPONENTS)
-        self.contact_quality = (resolve_contact_quality(config.get('contact_quality'))
-                                if self.needs_contact_quality or 'contact_quality' in config else None)
         # Opt in by adding orientation_preparation to weights or its schedule.
         # In this mode orientation means impact only; old configs keep the sum.
         self.separate_orientation_preparation = 'orientation_preparation' in self.components
@@ -38,6 +35,12 @@ class ReturnCurriculum:
         self.gate_contact_rewards = bool(self.orientation_settings and
                                         self.orientation_settings.contact_gate_enabled)
         self.needs_orientation |= self.gate_contact_rewards
+        self.needs_contact_quality = (
+            any(k in self.components for k in QUALITY_COMPONENTS)
+            or bool(self.needs_orientation and self.orientation_settings.impact_clean_contact_blend)
+        )
+        self.contact_quality = (resolve_contact_quality(config.get('contact_quality'))
+                                if self.needs_contact_quality or 'contact_quality' in config else None)
         unknown = set(weights) - set(self.components)
         if unknown:
             raise ValueError('Unknown return reward weights: ' + str(sorted(unknown)))

@@ -95,8 +95,57 @@ class BranchProgressTests(unittest.TestCase):
             for name, expected in {'net':1., 'target':1., 'orientation':.1}.items():
                 self.assertAlmostEqual(obj.weights[name], expected)
 
+    def test_2_13_branches_at_1600_with_the_same_return_gate_and_contact_fade(self):
+        configs = ROOT/'cfg/controller/usopen_train_stage_2'
+        source, branch = [
+            yaml.safe_load((configs/f'high_level_2_{version}.yaml').read_text())
+            for version in (12, 13)
+        ]
+        train = branch['params']['config']
+        self.assertFalse(branch['params']['load_checkpoint'])
+        self.assertEqual(train['startEpoch'], 1600)
+        self.assertTrue(train['pretrained_model_cp'].endswith('high_level_2_12_epoch01600.pth'))
+        baseline, experiment = [
+            ReturnCurriculum(1, 'cpu', v['return_curriculum'], dict(v['reward_weights']),
+                             dict(v['reward_scales']), ball_radius=.0335)
+            for v in (source['env']['vid2player'], branch['env']['vid2player'])
+        ]
+        self.assertTrue(baseline.gate_contact_rewards and experiment.gate_contact_rewards)
+        for epoch, clean_weight in [(1600, .5), (1700, .3), (1800, .1), (2200, .1)]:
+            frame = epoch * branch['env']['numEnvs'] * train['horizon_length']
+            for curriculum in (baseline, experiment):
+                curriculum.set_progress(frame)
+            self.assertAlmostEqual(experiment.weights['clean_contact'], clean_weight)
+            self.assertEqual(experiment.scales, baseline.scales)
+            for name, weight in baseline.weights.items():
+                if name != 'clean_contact':
+                    self.assertEqual(experiment.weights[name], weight)
+
 
 class SeparateOrientationTests(unittest.TestCase):
+    def test_positive_impact_curve_and_soft_contact_blend_keep_signed_preparation_and_gate(self):
+        helper, racket, ball = orientation_tests.RacketOrientationTests().fixture(
+            6, settings={'gate_mode':'player_reach', 'face_mode':'lateral',
+                         'score_mode':'signed_alignment', 'impact_score_mode':'positive',
+                         'angle_tolerance_deg':25., 'angle_falloff_deg':35.,
+                         'impact_clean_contact_blend':.5, 'wrong_face_scale':-.1,
+                         'contact_gate_enabled':True})
+        helper.face_sign[:] = torch.tensor([1., 1., 1., -1., 0., 1.])
+        outgoing = (helper.target-ball[:, :3])/helper.settings.flight_time_s
+        outgoing[:, 2] += helper.ball_radius/helper.settings.flight_time_s + .5*9.81*helper.settings.flight_time_s
+        ball[:, 7:10] = outgoing - torch.tensor([0., 20., 0.])
+        angles = torch.tensor([0., 0., 55.6, 0., 0., 61.])*math.pi/180
+        racket[:, 3] = torch.sin(angles/2)
+        racket[:, 6] = torch.cos(angles/2)
+        torch.testing.assert_close(helper.score(racket, ball, ball[:, :3]),
+                                   helper.face_sign * angles.cos())
+        helper.record_contact(torch.ones(6, dtype=torch.bool), ball, racket,
+                              clean_contact=torch.tensor([1., 0., 0., 0., 1., 1.]))
+        helper.step(racket, ball)
+        torch.testing.assert_close(helper.impact_reward,
+                                   torch.tensor([.5, .25, .25 * (60-55.6)/35, -.05, 0., 0.]))
+        torch.testing.assert_close(helper.contact_eligibility, torch.tensor([1., 1., 1., 0., 0., 1.]))
+
     def test_live_controller_weights_preparation_then_impact_without_double_payment(self):
         helper, racket, ball = orientation_tests.RacketOrientationTests().fixture()
         namespace = definitions(ROOT/'env/tasks/physics_mvae_controller.py',

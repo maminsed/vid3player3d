@@ -7,6 +7,7 @@ No actor observations or commanded poses are used or changed here.
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
+from typing import Optional
 import torch
 
 from vid2player.utils.racket_diagnostics import rotate_vector_xyzw
@@ -40,6 +41,8 @@ class OrientationSettings:
     movement_speed_mps: float = 4.
     max_preview_error_m: float = 1.
     reward_mode: str = 'preparation_and_impact'
+    impact_score_mode: Optional[str] = None
+    impact_clean_contact_blend: float = 0.
 
 
 def resolve_orientation(config=None):
@@ -54,11 +57,16 @@ def resolve_orientation(config=None):
             raise ValueError('Invalid orientation options: ' + str(error)) from error
     if result.gate_mode not in ('racket_distance', 'player_reach'):
         raise ValueError('orientation.gate_mode must be racket_distance or player_reach')
-    if result.score_mode not in ('positive', 'signed', 'signed_alignment'):
-        raise ValueError('orientation.score_mode must be positive, signed or signed_alignment')
+    score_modes = {'score_mode': result.score_mode}
+    if result.impact_score_mode is not None:
+        score_modes['impact_score_mode'] = result.impact_score_mode
+    for name, mode in score_modes.items():
+        if mode not in ('positive', 'signed', 'signed_alignment'):
+            raise ValueError('orientation.' + name + ' must be positive, signed or signed_alignment')
+    score_modes = score_modes.values()
     if not isinstance(result.contact_gate_enabled, bool):
         raise ValueError('orientation.contact_gate_enabled must be boolean')
-    if (result.contact_gate_enabled or result.score_mode == 'signed_alignment') and result.face_mode != 'lateral':
+    if (result.contact_gate_enabled or 'signed_alignment' in score_modes) and result.face_mode != 'lateral':
         raise ValueError('Signed alignment and contact gating require lateral face selection')
     if result.reward_mode not in ('preparation_and_impact', 'impact_only'):
         raise ValueError('orientation.reward_mode must be preparation_and_impact or impact_only')
@@ -67,13 +75,18 @@ def resolve_orientation(config=None):
     if result.face_mode == 'lateral' and result.gate_mode != 'player_reach':
         raise ValueError('Lateral face selection requires player_reach')
     for name, value in vars(result).items():
-        if name in ('gate_mode', 'score_mode', 'face_mode', 'reward_mode', 'contact_gate_enabled'):
+        if name in ('gate_mode', 'score_mode', 'face_mode', 'reward_mode', 'contact_gate_enabled',
+                    'impact_score_mode'):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError('orientation.' + name + ' must be finite and numeric')
         if name == 'wrong_face_scale':
             if not -1 <= value <= 1:
                 raise ValueError('orientation.wrong_face_scale must be in [-1,1]')
+            continue
+        if name == 'impact_clean_contact_blend':
+            if not 0 <= value <= 1:
+                raise ValueError('orientation.impact_clean_contact_blend must be in [0,1]')
             continue
         if value < 0 and name in ('angle_tolerance_deg', 'full_credit_before_s', 'full_credit_after_s'):
             raise ValueError('orientation.' + name + ' must be nonnegative')
@@ -82,9 +95,9 @@ def resolve_orientation(config=None):
             raise ValueError('orientation.' + name + ' must be positive')
     if not 0 <= result.angle_tolerance_deg < 90:
         raise ValueError('orientation angle tolerance must be in [0,90)')
-    if result.score_mode == 'positive' and result.angle_tolerance_deg + result.angle_falloff_deg > 90:
+    if 'positive' in score_modes and result.angle_tolerance_deg + result.angle_falloff_deg > 90:
         raise ValueError('orientation tolerance + falloff must be <= 90 degrees')
-    if result.score_mode == 'signed' and not result.angle_tolerance_deg < result.angle_zero_deg < result.angle_penalty_full_deg <= 90:
+    if 'signed' in score_modes and not result.angle_tolerance_deg < result.angle_zero_deg < result.angle_penalty_full_deg <= 90:
         raise ValueError('orientation requires tolerance < zero angle < full penalty angle <= 90')
     if not (result.full_credit_before_s < result.preparation_s and
             result.full_credit_after_s < result.late_tolerance_s):
@@ -274,9 +287,9 @@ class RacketOrientationReward:
         cosine, finite = self._alignment(racket, ball, intercept)
         return torch.acos(cosine.abs()) * (180 / math.pi), finite
 
-    def _plane_score(self, angle):
+    def _plane_score(self, angle, mode):
         s = self.settings
-        if s.score_mode == 'signed':
+        if mode == 'signed':
             positive = 1 - smoothstep((angle - s.angle_tolerance_deg) / (s.angle_zero_deg - s.angle_tolerance_deg))
             negative = smoothstep((angle - s.angle_zero_deg) / (s.angle_penalty_full_deg - s.angle_zero_deg))
             result = positive - negative
@@ -284,20 +297,24 @@ class RacketOrientationReward:
             result = (1 - (angle - s.angle_tolerance_deg).clamp_min(0) / s.angle_falloff_deg).clamp(0, 1)
         return result
 
-    def score(self, racket, ball, intercept):
+    def score(self, racket, ball, intercept, *, mode=None):
+        mode = self.settings.score_mode if mode is None else mode
         cosine, finite = self._alignment(racket, ball, intercept)
-        if self.settings.score_mode == 'signed_alignment':
+        if mode == 'signed_alignment':
             # Unclassified strokes receive no signed-face supervision.
             return torch.where(finite, self.face_sign * cosine, torch.zeros_like(cosine))
-        result = self._plane_score(torch.acos(cosine.abs()) * (180 / math.pi))
+        result = self._plane_score(torch.acos(cosine.abs()) * (180 / math.pi), mode)
         if self.settings.face_mode == 'lateral':
             wrong = (self.face_sign != 0) & (self.face_sign * cosine < 0)
             # Scale the nonnegative plane score on the wrong face. This keeps
             # score_mode=signed from turning a wrong-face penalty into a bonus.
             result = torch.where(wrong, result.clamp_min(0) * self.settings.wrong_face_scale, result)
+        if self.settings.score_mode == 'signed_alignment':
+            # Preserve the lack of supervision for unclassified strokes with an impact override.
+            finite = finite & (self.face_sign != 0)
         return torch.where(finite, torch.nan_to_num(result), torch.zeros_like(result))
 
-    def record_contact(self, accepted, ball_pre, racket_pre):
+    def record_contact(self, accepted, ball_pre, racket_pre, *, clean_contact=None):
         first = accepted & ~self.contact_seen
         if self.settings.contact_gate_enabled:
             cosine, finite = self._alignment(racket_pre, ball_pre, ball_pre[:, :3])
@@ -308,7 +325,13 @@ class RacketOrientationReward:
                               / self.settings.edge_transition_deg)
             gate = torch.where(finite & (self.face_sign != 0), gate, torch.zeros_like(gate))
             self.contact_eligibility.copy_(torch.where(first, gate, self.contact_eligibility))
-        score = self.score(racket_pre, ball_pre, ball_pre[:, :3])
+        score = self.score(racket_pre, ball_pre, ball_pre[:, :3], mode=self.settings.impact_score_mode)
+        blend = self.settings.impact_clean_contact_blend
+        if blend:
+            if clean_contact is None:
+                raise ValueError('Impact orientation blending requires first-hit clean contact scores')
+            clean = torch.nan_to_num(clean_contact, nan=0., posinf=0., neginf=0.).clamp(0, 1)
+            score = torch.where(score > 0, score * (1 - blend * (1 - clean)), score)
         self.contact_score.copy_(torch.where(first, score, self.contact_score))
         self.contact_now |= first
         self.contact_seen |= first
@@ -317,7 +340,8 @@ class RacketOrientationReward:
         if self.settings.face_mode == 'lateral':
             cosine, _ = self._alignment(racket_pre, ball_pre, ball_pre[:, :3])
             self.contact_alignment.copy_(torch.where(first & finite, self.face_sign * cosine, self.contact_alignment))
-            self.contact_plane_score.copy_(torch.where(first & finite, self._plane_score(angle), self.contact_plane_score))
+            plane_score = self._plane_score(angle, self.settings.score_mode)
+            self.contact_plane_score.copy_(torch.where(first & finite, plane_score, self.contact_plane_score))
             crossed = (self.position[:, 0] - self.root[:, 0]) * self.face_sign > .10
             self.contact_lateral_crossed |= first & (self.face_sign != 0) & crossed
 
