@@ -153,8 +153,8 @@ def prepare_validation(args, cfg, cfg_train):
                             'configured recovery, no timed relaunch. Early estimate/miss termination disabled; '
                             'physical and movement-boundary termination retained.',
                 'definitions': {
-                    'return_in_rate': 'First observed ground bounce strictly after contact inside singles court '
-                                      '(-4.11<x<4.11, 0<y<11.89), divided by all shots. Net clearance not verified.',
+                    'return_in_rate': 'Post-contact net clearance followed by a first bounce inside singles court '
+                                      '(-4.11<x<4.11, 0<y<11.89), divided by all shots. Clearance uses the training geometry and active ball radius.',
                     'unresolved': 'Contact without an observed later landing before termination/step limit; not counted as in.',
                     'landing_error_m': 'XY distance of first observed post-contact landing to target, including out landings; missing excluded.',
                     'estimated_in': 'Lookup-table prediction at contact; reported separately from measured landing.',
@@ -241,6 +241,14 @@ def rollout_batch(player, args, cases):
     aux_weight = task.cfg_v2p.get('aux_loss_specs', {}).get('dof_res', 0.)
     bounds_weight = player.config.get('bounds_loss_coef', 0.) or 0.
     weights = task.cfg_v2p.get('reward_weights', {})
+    # Use the physical outcome before any reward weighting or racket-face gates.
+    tracker = getattr(task, '_return_curriculum', None)
+    track_locally = tracker is None
+    if track_locally:
+        # Legacy policies do not run a return curriculum during env_step.
+        from vid2player.utils.return_curriculum import ReturnCurriculum
+        tracker = ReturnCurriculum(width, task.device, {}, {}, {}, dt=physics.dt,
+                                   ball_radius=physics._ball_physics.radius)
     for step in range(args.eval_steps):
         with torch.no_grad():
             action = player.get_action(obs, is_determenistic=True).clone()
@@ -253,11 +261,17 @@ def rollout_batch(player, args, cases):
             break
         action[torch.as_tensor(~active, device=action.device)] = 0
         obs, reward, done, info = player.env_step(player.env, action)
+        impact = getattr(physics, '_has_ground_impact_now', physics._has_bounce_now)
+        impact_pos = getattr(physics, '_ground_impact_pos', physics._bounce_pos)
+        if track_locally:
+            tracker.step(task._ball_pos, task._ball_vel, physics._has_racket_ball_contact_now,
+                         impact, impact_pos, task._target_bounce_pos, task._est_bounce_valid)
+        in_court = _cpu(tracker.in_court)
         # Transfer each batched tensor once per step, not once per shot.
         ball, racket, root, bodies, contact, bounce_now, bounce, estimated = [
             _cpu(v) for v in (task._ball_pos, task._racket_pos, task._root_pos,
                              physics._rigid_body_pos, physics._has_racket_ball_contact,
-                             physics._has_bounce_now, physics._bounce_pos, task._est_bounce_in)]
+                             impact, impact_pos, task._est_bounce_in)]
         rewards = _cpu(reward).reshape(width, -1)[:, 0]
         dones = _cpu(done).reshape(-1).astype(bool)
         finite = (np.isfinite(ball).all(axis=1) & np.isfinite(racket).all(axis=1)
@@ -282,6 +296,7 @@ def rollout_batch(player, args, cases):
             if shot['landing_xyz_m'] is None and shot['contact_step'] is not None and bounce_now[i]:
                 if np.isfinite(bounce[i]).all():
                     shot['landing_xyz_m'] = bounce[i].tolist()
+                    shot['return_in'] = bool(in_court[i])
             if shot['contact_step'] is None and contact[i]:
                 shot['contact_step'] = step+1
             components = {} if raw is None else dict(zip(names, [_number(v) for v in raw[i]]))
@@ -318,7 +333,6 @@ def rollout_batch(player, args, cases):
         obs = player.env_reset(torch.empty(0, dtype=torch.long, device=task.device))
     for shot in shots:
         landing = shot['landing_xyz_m']
-        shot['return_in'] = landing is not None and -4.11 < landing[0] < 4.11 and 0 < landing[1] < 11.89
         shot['unresolved'] = shot['contact_step'] is not None and landing is None
         if landing is not None:
             shot['landing_error_m'] = float(np.linalg.norm(np.array(landing[:2])-shot['case']['target_xyz_m'][:2]))
@@ -435,7 +449,7 @@ def save_validation_plot(filename, shots, summary):
         f"Random sample (n={overall['shots']}): contact {rate(overall['contact_rate'])} | "
         f"measured in {rate(overall['return_in_rate'])} | unresolved {overall['unresolved']} | "
         f"landing error {error_label} (n={overall['observed_landings']})\n"
-        f"{group_labels}\nQuartile heatmaps only; errors exclude missing landings; net clearance not verified", fontsize=11)
+        f"{group_labels}\nQuartile heatmaps only; errors exclude missing landings; returns require net clearance", fontsize=11)
     figure.savefig(filename, dpi=150)
 
 

@@ -31,9 +31,9 @@ def ball_data(path, count=90):
     return data
 
 
-def fake_player(contact=True, landing=True, terminate=False, num_envs=1):
+def fake_player(contact=True, landing=True, terminate=False, num_envs=1, crossing_height=1.5):
     n = num_envs
-    physics = NS(dt=1/30, _ball_generator=NS(sample_idx=torch.zeros(n, dtype=torch.long)),
+    physics = NS(_ball_physics=NS(radius=.0335), dt=1/30, _ball_generator=NS(sample_idx=torch.zeros(n, dtype=torch.long)),
                  _has_racket_ball_contact=torch.zeros(n, dtype=torch.bool),
                  _has_bounce_now=torch.zeros(n, dtype=torch.bool), _bounce_pos=torch.zeros(n, 3),
                  _rigid_body_pos=torch.zeros(n, 24, 3))
@@ -47,6 +47,7 @@ def fake_player(contact=True, landing=True, terminate=False, num_envs=1):
               _ball_pos=torch.tensor([[0., -13., 1.]]).repeat(n, 1),
               _racket_pos=torch.tensor([[0., -13., 1.]]).repeat(n, 1),
               _root_pos=torch.tensor([[0., -13., 1.]]).repeat(n, 1),
+              _ball_vel=torch.zeros(n, 3), _est_bounce_valid=torch.ones(n, dtype=torch.bool),
               _est_bounce_in=torch.ones(n, dtype=torch.bool),
               obs_buf=torch.zeros(n, 1), _compute_observations=lambda: None,
               _num_mvae_action=2, _num_res_dof_action=1)
@@ -62,7 +63,10 @@ def fake_player(contact=True, landing=True, terminate=False, num_envs=1):
     def step(env, action):
         counters[:] += 1
         physics._has_racket_ball_contact[:] = contact & (counters >= 2)
-        physics._has_bounce_now[:] = (counters <= 2) | landing
+        physics._has_racket_ball_contact_now = contact & (counters == 2)
+        physics._has_bounce_now[:] = (counters == 1) | ((counters == 4) & landing)
+        task._ball_pos[:, 1] = counters.float() - 2.5
+        task._ball_pos[:, 2] = crossing_height
         physics._bounce_pos[:] = torch.tensor([0., 10., 0.])
         physics._bounce_pos[counters <= 2] = torch.tensor([0., -10., 0.])
         task._reset_recovery_buf[:] = counters == 2
@@ -235,11 +239,26 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(shot['landing_error_m'], 0)
         self.assertTrue(shot['return_in'])
         self.assertEqual(shot['end_reason'], 'landing_observed')
-        self.assertEqual(len(shot['steps']), 3)
+        self.assertEqual(len(shot['steps']), 4)
         row = shot['steps'][0]
         self.assertAlmostEqual(row['weighted_reward_components']['pos_reward'], .2)
         self.assertAlmostEqual(row['weighted_aux_dof_res_loss'], .0004)
         self.assertAlmostEqual(row['weighted_bounds_loss'], .1, places=6)
+
+    def test_in_bounds_landing_requires_clearance_including_ball_radius(self):
+        shot = self.run_shot(crossing_height=1.09)
+        self.assertEqual(shot['landing_xyz_m'], [0., 10., 0.])
+        self.assertFalse(shot['return_in'])
+        self.assertFalse(shot['unresolved'])
+        self.assertEqual(aggregate([shot])['return_in_rate'], 0.)
+
+    def test_validation_uses_existing_training_outcome_per_slot(self):
+        player, _, _, _ = fake_player(num_envs=2)
+        player.task._return_curriculum = NS(in_court=torch.tensor([False, True]))
+        cases = [{'ball_index': i, 'seed': i, 'target_xyz_m': [0., 10., 0.]} for i in range(2)]
+        with patch.dict(sys.modules, {'vid2player.utils.config': NS(set_seed=lambda *a: None)}):
+            shots = rollout_batch(player, NS(eval_steps=4), cases)
+        self.assertEqual([s['return_in'] for s in shots], [False, True])
 
     def test_missing_landings_are_not_estimated_successes(self):
         missing = self.run_shot(landing=False)
@@ -338,7 +357,7 @@ class ValidationTests(unittest.TestCase):
         with patch.dict(sys.modules, {'vid2player.utils.config': NS(set_seed=lambda *a: None)}):
             shots = rollout_batch(player, NS(eval_steps=4), cases)
         self.assertEqual(len(actions), 4)  # four environments share four physics calls
-        self.assertEqual([len(s['steps']) for s in shots], [1, 3, 4, 0])
+        self.assertEqual([len(s['steps']) for s in shots], [1, 4, 4, 0])
         self.assertEqual([s['end_reason'] for s in shots],
                          ['episode_termination', 'landing_observed', 'step_limit', 'nonfinite_action'])
         self.assertEqual(shots[1]['landing_error_m'], 1.)
