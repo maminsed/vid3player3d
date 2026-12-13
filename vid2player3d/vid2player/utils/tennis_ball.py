@@ -453,6 +453,7 @@ class TennisBallGeneratorOffline():
         self.launch_vel = traj_data_all[:, 3:6]
         self.launch_vspin = traj_data_all[:, 6]
         self.traj_pool = traj_data_all[:, 7:].view(-1, 100, 3)
+        self.incoming_curriculum = None
         self.sample_random = sample_random
         if not self.sample_random:
             self.sample_idx = torch.zeros((num_envs), dtype=torch.int64)
@@ -463,7 +464,9 @@ class TennisBallGeneratorOffline():
         # the small reset inputs here, then transfer selected launches downstream.
         if start_pos is not None:
             start_pos = start_pos.detach().to(self.traj_pool.device)
-        if self.sample_random:
+        if self.sample_random and self.incoming_curriculum is not None:
+            indices = self.incoming_curriculum.sample(n_traj, start_pos)
+        elif self.sample_random:
             indices = torch.randint(0, len(self.traj_pool), (n_traj,))
             if start_pos is not None:
                 other_side = start_pos[:, 1] > 0

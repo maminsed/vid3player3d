@@ -2,6 +2,7 @@ from vid2player.players.mvae_player import MVAEPlayer
 from vid2player.env.utils.player_builder import PlayerBuilder
 from vid2player.utils.tennis_ball_out_estimator import TennisBallOutEstimator
 from vid2player.utils.common import AverageMeter
+from vid2player.utils.incoming_ball_curriculum import IncomingBallCurriculum
 from vid2player.utils.reward_schedule import LinearRewardSchedule
 from vid2player.utils.return_curriculum import ReturnCurriculum, COMPONENTS
 from vid2player.utils.racket_control import resolve_racket_control, resolve_residual_dof_scale, InterceptionWindow
@@ -37,6 +38,13 @@ class PhysicsMVAEController():
         self.headless = cfg["headless"]
         self.num_envs = cfg["env"]["numEnvs"]
         self.create_sim()
+        incoming = self.cfg_v2p.get('incoming_ball_curriculum', {})
+        if self._is_train and incoming.get('enabled', False):
+            if self.cfg_v2p.get('dual_mode'):
+                raise ValueError('Incoming ball curriculum requires single-player training')
+            generator = self._physics_player.task._ball_generator
+            self.incoming_ball_curriculum = IncomingBallCurriculum(generator.traj_pool, incoming)
+            generator.incoming_curriculum = self.incoming_ball_curriculum
 
         self.num_obs = cfg["env"]["numObservations"]
         self.num_states = cfg["env"].get("numStates", 0)

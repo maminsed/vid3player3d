@@ -104,6 +104,9 @@ class V2PAgent(common_agent.CommonAgent):
         start_time = time.time()
         total_time = 0
         initialize_training_progress(self)
+        incoming = getattr(self.task, 'incoming_ball_curriculum', None)
+        if incoming is not None:
+            incoming.set_epoch(self.epoch_num)  # Apply the resumed distribution to the first reset.
         self.obs = self.env_reset()
         self.curr_frames = self.batch_size_envs
 
@@ -123,6 +126,8 @@ class V2PAgent(common_agent.CommonAgent):
                              args, self.task.cfg)
 
         while True:
+            if incoming is not None:
+                incoming.set_epoch(self.epoch_num)
             if hasattr(self.task, 'set_reward_schedule_progress'):
                 self.task.set_reward_schedule_progress(self.frame)
             if hasattr(self.task, 'pre_epoch'):
