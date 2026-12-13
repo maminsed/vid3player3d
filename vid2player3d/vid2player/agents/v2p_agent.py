@@ -212,7 +212,9 @@ class V2PAgent(common_agent.CommonAgent):
                         self.self_play_manager.update(self)
                 
                 if not (args.tmp or args.no_log):
-                    write_epoch_metrics(self.writer, self.log_dict, self.frame)
+                    write_epoch_metrics(
+                        self.writer, self.log_dict, self.frame,
+                        detailed_logging=return_curriculum is None or self.config.get('detailed_logging', False))
 
                 # save models
                 latest_model_file = os.path.join(self.network_path, f"{self.config['name']}_latest")
@@ -482,6 +484,11 @@ def summarize_task_stats(totals):
             if name.startswith('return/') and 'return_hits' not in values:
                 continue
             result[name] = values.get(numerator, 0) / values[denominator]
+    for side in ('left', 'right'):
+        shots = values.get(side + '_cycles', 0)
+        if shots > 0:
+            result[f'stroke/{side}_hit_rate'] = values[side + '_hits'] / shots
+            result[f'stroke/{side}_return_in_rate'] = values[side + '_return_in'] / shots
     if values.get('return_target_landings', 0) > 0:
         result['return/target_landings'] = values['return_target_landings']
     if 'return_vertical_outside_band' in values and values.get('return_hits', 0) > 0:

@@ -9,6 +9,7 @@ import yaml
 from vid2player.tests.test_controller_baseline import ROOT, definitions
 from vid2player.utils.return_curriculum import COMPONENTS, ReturnCurriculum
 from vid2player.utils.tennis_contacts import racket_impact
+from vid2player.utils.training_io import RETURN_PANELS, write_epoch_metrics
 from vid2player.utils.ball_physics import resolve_ball_physics
 from vid2player.utils.tennis_court import NET_HEIGHT_M
 
@@ -20,6 +21,52 @@ class ReturnCurriculumTests(unittest.TestCase):
         ball = torch.tensor([[0., -10., 1.]]).repeat(count, 1)
         obj.reset(torch.arange(count), ball)
         return obj, ball
+
+    def test_stroke_rates_use_completed_incoming_opportunities(self):
+        obj, ball = self.make(8)
+        preview = torch.zeros(8, 100, 3)
+        preview[:, 0, 0] = 4.  # Launch side does not determine the receiving side.
+        preview[:, 35, 0] = torch.tensor([-2., -3., 2., 3., -1., 1., -2., 2.])
+        preview[:, 35, 1] = -13.
+        preview[6, 35, 1] = -11.  # Does not reach the baseline.
+        obj.reset(torch.arange(8), ball, preview)
+        preview.zero_()
+        obj.hit[[0, 2, 3, 4, 5, 6, 7]] = True
+        obj.in_court[[0, 3, 7]] = True
+        done = torch.tensor([True] * 7 + [False])
+        stats = obj.stats(done, torch.zeros_like(done))
+        summarize = definitions(ROOT / 'agents/v2p_agent.py', {'summarize_task_stats'}, {})['summarize_task_stats']
+        result = summarize(stats)
+        self.assertEqual(result['stroke/left_hit_rate'], .5)
+        self.assertEqual(result['stroke/left_return_in_rate'], .5)
+        self.assertEqual(result['stroke/right_hit_rate'], 1.)
+        self.assertEqual(result['stroke/right_return_in_rate'], .5)
+        self.assertEqual(stats['return_hits'].item(), 6)
+
+        # A relaunch affects just one slot. Count zero successes, skip zero opportunities.
+        obj.reset(torch.tensor([0]), ball[:1])
+        later = obj.stats(done & (torch.arange(8) < 2), torch.zeros_like(done))
+        result = summarize(later)
+        self.assertEqual(result['stroke/left_hit_rate'], 0.)
+        self.assertNotIn('stroke/right_hit_rate', result)
+        self.assertNotIn('stroke/right_return_in_rate', result)
+        combined = summarize({key: value + later[key] for key, value in stats.items()})
+        self.assertAlmostEqual(combined['stroke/left_hit_rate'], 1/3)
+
+    def test_return_tensorboard_panels(self):
+        self.assertEqual(len(RETURN_PANELS), 32)
+        metrics = dict.fromkeys(RETURN_PANELS, 1.)
+        metrics.update({'epoch_num': 10, 'reward/contact': .2, 'curriculum/weight_net': 1.})
+        written = {}
+        writer = NS(add_scalar=lambda key, value, frame: written.update({key: value}))
+        write_epoch_metrics(writer, metrics, 64, detailed_logging=False)
+        self.assertEqual(set(written), RETURN_PANELS)
+        self.assertTrue({'info/epochs', 'losses/entropy', 'info/last_lr', 'return/landing_observed_per_contact',
+                         'stroke/left_hit_rate', 'stroke/right_hit_rate', 'stroke/left_return_in_rate',
+                         'stroke/right_return_in_rate'} <= written.keys())
+        written.clear()
+        write_epoch_metrics(writer, metrics, 64, detailed_logging=True)
+        self.assertEqual(written, metrics)
 
     def test_clearance_uses_active_ball_radius_and_shared_net_height(self):
         for model in ('legacy', 'aerodynamic_v2'):

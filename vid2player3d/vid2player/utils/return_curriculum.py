@@ -90,6 +90,7 @@ class ReturnCurriculum:
                    (self.forward_speed, self.net_height, self.ball_radius, self.max_post_contact_s, dt)):
             raise ValueError('Return speed, net height and ball radius must be finite and positive')
         self.previous_ball = torch.zeros(count, 3, device=device)
+        self.incoming_x = torch.zeros(count, device=device)
         for name in ('hit', 'forward', 'crossed_net', 'landing_seen', 'landed', 'in_court', 'estimate_valid',
                      'vertical_outside_band'):
             setattr(self, name, torch.zeros(count, dtype=torch.bool, device=device))
@@ -112,7 +113,15 @@ class ReturnCurriculum:
                 for group, destination in [('weights', self.weights), ('scales', self.scales)]
                 for name in self.schedules[group]}
 
-    def reset(self, ids, ball):
+    def reset(self, ids, ball, preview=None):
+        # Match load_ball_intercepts before the controller rolls the preview.
+        # Center and non-reaching shots contribute only to the overall rates.
+        if preview is None:
+            self.incoming_x[ids] = 0
+        else:
+            distance, frame = (preview[:, :, 1] + 13.).abs().min(dim=1)
+            x = preview[:, :, 0].gather(1, frame[:, None]).squeeze(1)
+            self.incoming_x[ids] = torch.where(distance < .75, x, torch.zeros_like(x))
         self.previous_ball[ids] = ball
         for name in ('hit', 'forward', 'crossed_net', 'landing_seen', 'landed', 'in_court', 'estimate_valid',
                      'vertical_outside_band'):
@@ -241,6 +250,11 @@ class ReturnCurriculum:
             'return_contact_vy_sum': self.contact_vy[hits].sum(),
             'return_boundaries': (completed & boundary).sum(),
         }
+        for side, mask in (('left', self.incoming_x < -1.), ('right', self.incoming_x > 1.)):
+            shots = completed & mask
+            stats[side + '_cycles'] = shots.sum()
+            stats[side + '_hits'] = (shots & self.hit).sum()
+            stats[side + '_return_in'] = (shots & self.in_court).sum()
         if 'vertical' in self.components:
             stats['return_vertical_outside_band'] = (hits & self.vertical_outside_band).sum()
         for name, total in self.quality_totals.items():

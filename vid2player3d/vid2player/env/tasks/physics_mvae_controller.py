@@ -280,7 +280,7 @@ class PhysicsMVAEController():
         self._est_bounce_valid[env_ids] = False
         self._est_max_height[env_ids] = 0
         if self._return_curriculum is not None:
-            self._return_curriculum.reset(env_ids, self._ball_pos[env_ids])
+            self._return_curriculum.reset(env_ids, self._ball_pos[env_ids], self._ball_traj[env_ids])
         if getattr(self, '_racket_orientation', None) is not None:
             self._racket_orientation.reset(env_ids)
         self._mvae_player._swing_type_cycle[env_ids] = -1
