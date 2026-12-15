@@ -1,5 +1,5 @@
-# From vid2player3d: PYTHONPATH=..:. python vid2player/run.py --cfg usopen_train_stage_2/high_level_2_17 --headless
-# Branch from 2_12 epoch 1600 and train through epoch 2200.
+# From vid2player3d: PYTHONPATH=..:. python vid2player/run.py --cfg usopen_train_stage_2/high_level_2_17 --headless --resume --checkpoint epoch02200
+# Resume 2_17 with optimizer and frame count intact. The original 2_12 initialization below only applies to fresh runs.
 name: PhysicsMVAEController
 test_name: MVAEControllerVis
 env: 
@@ -87,7 +87,7 @@ env:
       normal_inertia: 0.01349
 
     reward_type: return_curriculum
-    reward_weights: {pos: 0.0, contact: 0.5, forward: 0.5, net: 1.0, court: 0.0, target: 1.0, vertical: 0.0, clean_contact: 0.5, contact_angle: 0.25, orientation: 0.5, orientation_preparation: 0.1}
+    reward_weights: {pos: 0.0, contact: 0.5, forward: 0.3, net: 1.0, court: 0.0, target: 1.0, vertical: 0.0, clean_contact: 0.5, contact_angle: 0.5, orientation: 1.0, orientation_preparation: 0.1}
     reward_scales: {pos: 5.0, phase: 5.0, court: 0.02, target: 0.005}
     return_curriculum:
       # Forward velocity reward setting
@@ -151,15 +151,20 @@ env:
             - {start: 1.5, end: 0.5, start_frame: 111411200, end_frame: 124518400} # 850 - 950
             - {start: 0.5, end: 0.0, start_frame: 183500800, end_frame: 190054400} # 1400-1450
             - {start: 0.0, end: 0.5, start_frame: 209715200, end_frame: 222822400}  # 1600-1700
+            - {start: 0.5, end: 0.3, start_frame: 288358400, end_frame: 314572800}  # 2200-2400
         clean_contact:
           segments:
             - {start: 0.0, end: 0.5, start_frame: 0, end_frame: 13107200} # 0-100
-        contact_angle: {start: 0.0, end: 0.25, start_frame: 209715200, end_frame: 222822400}  # 1600-1700
+        contact_angle:
+          segments:
+            - {start: 0.0, end: 0.25, start_frame: 209715200, end_frame: 222822400}  # 1600-1700
+            - {start: 0.25, end: 0.5, start_frame: 288358400, end_frame: 314572800}  # 2200-2400
         orientation:
           segments:
             - {start: 1.0, end: 0.5, start_frame: 58982400, end_frame: 85196800}  # 450-650; hold to 1000.
             - {start: 0.5, end: 0.2, start_frame: 131072000, end_frame: 144179200}  # 1000-1100
             - {start: 0.2, end: 0.5, start_frame: 209715200, end_frame: 222822400}  # 1600-1700
+            - {start: 0.5, end: 1.0, start_frame: 288358400, end_frame: 314572800}  # 2200-2400
         orientation_preparation:
           segments:
             - {start: 0.1, end: 0.05, start_frame: 58982400, end_frame: 85196800}  # 450-650; hold to 1000.
@@ -282,11 +287,11 @@ params:
       initializer:
         name: default
 
-  load_checkpoint: False  # New experiment initialized from pretrained_model_cp below.
+  load_checkpoint: False  # Overridden by --resume.
 
   config:
     name: high_level_2_17
-    description: "Branch from 2_12 epoch 1600. Hold contact and clean contact at 0.5. Ramp forward, contact angle, signed impact and preparation through epoch 1700."
+    description: "Continue 2_17 through epoch 2800. Reduce forward and increase impact orientation and contact angle over epochs 2200-2400."
     protect_existing_checkpoints: True
     env_name: rlgpu
     multi_gpu: False
@@ -303,7 +308,7 @@ params:
     lr_schedule: constant
     score_to_win: 20000
     startEpoch: 1600
-    max_epochs: 2200
+    max_epochs: 2800
     save_best_after: 100
     save_frequency: 50
     print_stats: True

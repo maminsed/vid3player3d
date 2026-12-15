@@ -8,6 +8,7 @@ import yaml
 
 from vid2player.tests.test_controller_evaluation import offline_generator_class
 from vid2player.utils.incoming_ball_curriculum import IncomingBallCurriculum
+from vid2player.utils.return_curriculum import ReturnCurriculum
 
 
 class IncomingBallTests(unittest.TestCase):
@@ -23,11 +24,37 @@ class IncomingBallTests(unittest.TestCase):
                                 for i in (15, 17)]
         config = experiment['env']['vid2player'].pop('incoming_ball_curriculum')
         self.assertTrue(config['enabled'])
-        experiment['params']['config']['name'] = 'high_level_2_15'
+        train = experiment['params']['config']
+        self.assertEqual(train['max_epochs'], 2800)
+        for key in ('name', 'description', 'max_epochs'):
+            train[key] = baseline['params']['config'][key]
+        base = baseline['env']['vid2player']
+        updated = experiment['env']['vid2player']
+        final = {'forward': .3, 'orientation': 1., 'contact_angle': .5}
+        for key, value in final.items():
+            self.assertEqual(updated['reward_weights'][key], value)
+        curves = []
+        for cfg in (baseline, experiment):
+            env = cfg['env']['vid2player']
+            curves.append(ReturnCurriculum(1, 'cpu', env['return_curriculum'],
+                                           env['reward_weights'], env['reward_scales'], ball_radius=.0335))
+        for epoch in range(2801):
+            for curve in curves:
+                curve.set_progress(epoch * 2048 * 64)
+            expected = curves[0].weights.copy()
+            if epoch > 2200:
+                progress = min((epoch - 2200) / 200, 1.)
+                expected.update(forward=.5 - .2 * progress, orientation=.5 + .5 * progress,
+                                contact_angle=.25 + .25 * progress)
+            for key, value in expected.items():
+                self.assertAlmostEqual(curves[1].weights[key], value, msg=f'{key} at epoch {epoch}')
+        for key in final:
+            updated['reward_weights'][key] = base['reward_weights'][key]
+            updated['return_curriculum']['weights_schedule'][key] = base['return_curriculum']['weights_schedule'][key]
         self.assertEqual(baseline, experiment)
         sampler = IncomingBallCurriculum(self.previews, config)
         self.assertEqual([r.tolist() for r in sampler.rows], [[0], [1, 2, 3], [4]])
-        for epoch in (0, 1600, 2200):
+        for epoch in (0, 1600, 2200, 2800):
             sampler.set_epoch(epoch)
             self.assertEqual(sampler.probabilities.tolist(), [.5, .25, .25])
 
