@@ -14,6 +14,32 @@ from vid2player.tests.test_controller_baseline import residual_player
 
 
 class RacketControlTests(unittest.TestCase):
+    def test_2_19_elbow_range_in_training_and_evaluation(self):
+        folder = Path(__file__).resolve().parents[1] / 'cfg/controller/usopen_train_stage_2'
+        cfg = yaml.safe_load((folder / 'high_level_2_19.yaml').read_text())
+        task = cfg['env']['vid2player']
+        control = resolve_racket_control(task['racket_phase_correction'])
+        self.assertEqual(control.elbow_residual_limit_deg, 60.)
+        self.assertEqual(resolve_racket_control({'mode': 'none'}).elbow_residual_limit_deg, 45.)
+        for bad in [0, -1, True, '60', float('nan'), float('inf')]:
+            with self.assertRaises(ValueError):
+                resolve_racket_control({'mode': 'none', 'elbow_residual_limit_deg': bad})
+        for training in [True, False]:
+            player, feature, expected = residual_player(training)
+            player._update_mvae_state.__func__.__globals__['corrected_racket_rotations'] = corrected_racket_rotations
+            player.cfg = task
+            player._racket_control = control
+            player._predict_phase = task['predict_phase']
+            player._phase_pred = player._swing_type = player._racket_window_weight = None
+            player._racket_delta, player._racket_blend_alpha = None, 1.
+            actions = torch.tensor([[-1.2, 1., -1.], [.5, -1., 1.]])
+            residual = actions * resolve_residual_dof_scale(task['residual_dof_scale'])
+            player._update_mvae_state(feature, residual=residual)
+            expected[:, 19, 0] += torch.deg2rad(torch.tensor([-60., 30.]))
+            expected[:, 21, 1:] += actions[:, 1:] * math.pi / 10
+            torch.testing.assert_close(player._joint_rotmat, angle_axis_to_rotation_matrix(expected),
+                                       atol=1e-5, rtol=1e-5)
+
     def test_scalar_and_per_axis_residual_scales(self):
         actions = torch.tensor([[1., -1., .5], [-.5, .25, 1.]])
         for value in [0.1, 0.4, 1, 0., -0.4]:

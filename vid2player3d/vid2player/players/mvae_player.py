@@ -23,6 +23,8 @@ class MVAEPlayer:
         self.device = device
         self._is_dual = cfg.get('dual_mode') == 'different'
         self._racket_control = resolve_racket_control(cfg.get('racket_phase_correction'))
+        if self._racket_control.elbow_residual_limit_deg != 45. and not cfg.get('predict_phase', True):
+            raise ValueError('Custom elbow correction requires predict_phase')
         if self._racket_control.mode != 'legacy':
             if self._is_dual or cfg.get('player') != 'djokovic' or cfg.get('add_residual_dof') != 'euler':
                 raise ValueError('Optional racket corrections require single-player Djokovic with euler residuals')
@@ -347,7 +349,8 @@ class MVAEPlayer:
                 joint_rot, self._racket_delta = corrected_racket_rotations(
                     self._joint_rotmat[:, residual_joint_inds], residual, self._phase_pred,
                     self._swing_type, self._racket_control.mode, self._racket_window_weight,
-                    self._racket_delta, self._racket_blend_alpha)
+                    self._racket_delta, self._racket_blend_alpha,
+                    elbow_residual_limit_deg=self._racket_control.elbow_residual_limit_deg)
             elif player == 'djokovic':
                 residual[:, 0] = torch.clamp(residual[:, 0] * 0.25, -0.25, 0.25)
                 residual[:, 1] = torch.clamp(residual[:, 1] * 0.25, -0.25, 0.25)

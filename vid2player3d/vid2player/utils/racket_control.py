@@ -43,12 +43,18 @@ class RacketControlSettings:
     mode: str = 'legacy'
     blend_s: float = .10
     prediction: InterceptionSettings = field(default_factory=InterceptionSettings)
+    elbow_residual_limit_deg: float = 45.
 
 
 def resolve_racket_control(config=None):
     config = dict(config or {})
     prediction = InterceptionSettings(**config.pop('prediction', {}))
     settings = RacketControlSettings(prediction=prediction, **config)
+    limit = settings.elbow_residual_limit_deg
+    if isinstance(limit, bool) or not isinstance(limit, numbers.Real) or not math.isfinite(limit) or limit <= 0:
+        raise ValueError('elbow_residual_limit_deg must be finite and positive')
+    if settings.mode == 'legacy' and limit != 45.:
+        raise ValueError('Custom elbow correction requires none or interception_window mode')
     if settings.mode not in ('legacy', 'interception_window', 'none'):
         raise ValueError('racket_phase_correction.mode must be legacy, interception_window or none')
     if not isinstance(prediction.enabled, bool):
@@ -69,7 +75,8 @@ def resolve_racket_control(config=None):
     return settings
 
 
-def corrected_racket_rotations(decoded, residual, phase, swing, mode, weight=None, previous_delta=None, alpha=1.):
+def corrected_racket_rotations(decoded, residual, phase, swing, mode, weight=None, previous_delta=None, alpha=1.,
+                               *, elbow_residual_limit_deg=45.):
     """Add policy offsets in both experiments; smoothly introduce Djokovic presets.
 
     Filter the relative preset rotation on SO(3), not the whole arm pose, so
@@ -77,6 +84,9 @@ def corrected_racket_rotations(decoded, residual, phase, swing, mode, weight=Non
     """
     pose = rotation_matrix_to_angle_axis(decoded)
     offsets = residual.mul(.25).clamp(-.25, .25) * math.pi
+    # Scale the bounded elbow action only. The physical joint limits belong to the asset.
+    if elbow_residual_limit_deg != 45.:
+        offsets[:, 0] = residual[:, 0].clamp(-1., 1.) * math.radians(elbow_residual_limit_deg)
     additive = pose.clone()
     additive[:, 0, 0] += offsets[:, 0]
     additive[:, 1, 1] += offsets[:, 1]
