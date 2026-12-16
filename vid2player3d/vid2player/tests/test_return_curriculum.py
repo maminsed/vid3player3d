@@ -161,6 +161,60 @@ class ReturnCurriculumTests(unittest.TestCase):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 self.make(config=config)
 
+    def test_forward_direction_only_scales_positive_first_hit_credit(self):
+        angles = torch.deg2rad(torch.tensor([0., 20., 25., 30., 35., 40., 45., 70., 180.]))
+        config = {'forward_reward_mode': 'signed_linear', 'backward_penalty_scale': .5}
+        results = []
+        for flag in (None, False, True):
+            if flag is not None:
+                config['forward_direction_enabled'] = flag
+            obj, ball = self.make(len(angles), config)
+            # Set the contact height so the desired ballistic launch is horizontal.
+            ball[:, 2] = obj.ball_radius + .5 * 9.81 * 1.4**2
+            velocity = torch.zeros_like(ball)
+            velocity[:, 1] = 12 * angles.cos()
+            velocity[::2, 0] = 12 * angles[::2].sin()
+            velocity[1::2, 2] = 12 * angles[1::2].sin()
+            results.append(self.step(obj, ball, contact=True, velocity=velocity))
+            self.assertTrue(obj.hit.all())
+            self.assertEqual(obj.forward.tolist(), (velocity[:, 1] > 0).tolist())
+            self.assertFalse(self.step(obj, ball, contact=True, velocity=velocity).any())
+        self.assertTrue(torch.equal(results[0], results[1]))
+        expected = results[0].clone()
+        expected[:, 1] *= torch.tensor([1., 1., .85, .70, .55, .40, .25, .25, 1.])
+        torch.testing.assert_close(results[2], expected)
+        self.assertEqual(results[2][-1, 1].item(), -.5)
+
+    def test_2_18_direction_ramp_and_parent_schedule(self):
+        from vid2player.utils.controller_evaluation import resolve_evaluation_rewards
+        folder = ROOT / 'cfg/controller/usopen_train_stage_2'
+        parent, cfg = [yaml.safe_load((folder / f'high_level_2_{i}.yaml').read_text())
+                       for i in (17, 18)]
+        training = cfg['params']['config']
+        self.assertEqual((training['startEpoch'], training['max_epochs']), (1600, 2200))
+        self.assertEqual(training['pretrained_model_cp'], parent['params']['config']['pretrained_model_cp'])
+        task = cfg['env']['vid2player']
+        self.assertEqual(task['incoming_ball_curriculum'], parent['env']['vid2player']['incoming_ball_curriculum'])
+        curves = []
+        for spec in (parent, cfg):
+            env = spec['env']['vid2player']
+            curves.append(ReturnCurriculum(1, 'cpu', env['return_curriculum'],
+                                           env['reward_weights'].copy(), env['reward_scales'].copy(),
+                                           ball_radius=.0335))
+        self.assertFalse(curves[0].forward_direction_enabled)
+        self.assertTrue(curves[1].forward_direction_enabled)
+        for epoch in range(2201):
+            for curve in curves:
+                curve.set_progress(epoch * 2048 * 64)
+            self.assertEqual(curves[0].weights, curves[1].weights)
+            fraction = min(1., max(0., (epoch - 1600) / 100))
+            self.assertAlmostEqual(curves[1].scales['forward_direction_floor'], 1. - .75 * fraction)
+        self.assertEqual(curves[1].weights, task['reward_weights'])
+        self.assertEqual(curves[1].scales, task['reward_scales'])
+        cfg['env'].update(training_num_envs=2048, numEnvs=90)
+        resolved = resolve_evaluation_rewards('high_level_2_18_epoch01650.pth', cfg, cfg)
+        self.assertEqual(resolved['reward_scales']['forward_direction_floor'], .625)
+
     def test_vertical_penalty_is_bounded_once_per_contact_and_opt_in(self):
         vz = torch.tensor([-20., -8., -4., 0., 4., 8., 12., 16., 30.])
         obj, ball = self.make(count=len(vz), weights={'pos': 1., 'vertical': .2})

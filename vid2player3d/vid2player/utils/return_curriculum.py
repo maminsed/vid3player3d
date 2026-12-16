@@ -54,6 +54,14 @@ class ReturnCurriculum:
             raise ValueError('Position and landing scales must be finite and positive')
         if not math.isfinite(scales['phase']) or scales['phase'] < 0:
             raise ValueError('Phase scale must be finite and nonnegative')
+        self.forward_direction_enabled = config.get('forward_direction_enabled', False)
+        if not isinstance(self.forward_direction_enabled, bool):
+            raise ValueError('forward_direction_enabled must be boolean')
+        if self.forward_direction_enabled:
+            self.direction_flight_time = (self.orientation_settings or resolve_orientation()).flight_time_s
+            floor = scales.setdefault('forward_direction_floor', .25)
+            if not 0 < floor <= 1:
+                raise ValueError('forward_direction_floor must be in (0, 1]')
         self.schedules = {}
         for group, destination in [('weights', weights), ('scales', scales)]:
             self.schedules[group] = {}
@@ -62,6 +70,9 @@ class ReturnCurriculum:
                     raise ValueError('Unknown return schedule ' + group + '.' + name)
                 schedule_type = PiecewiseRewardSchedule if 'segments' in spec else LinearRewardSchedule
                 schedule = schedule_type(spec, allow_zero=(group == 'weights' or name == 'phase'))
+                if name == 'forward_direction_floor' and any(
+                        max(ramp.start, ramp.end) > 1 for ramp in getattr(schedule, 'segments', [schedule])):
+                    raise ValueError('forward_direction_floor cannot exceed 1')
                 if not isinstance(spec.get('enabled', True), bool):
                     raise ValueError('Schedule enabled must be boolean')
                 if spec.get('enabled', True):
@@ -137,6 +148,17 @@ class ReturnCurriculum:
     def waiting_for_landing(self):
         return self.hit & ~self.landing_seen & (self.contact_age * self.dt < self.max_post_contact_s)
 
+    def _forward_multiplier(self, ball, velocity, target):
+        # Use the same ballistic aim as racket orientation, comparing the actual
+        # outgoing velocity to the desired velocity (not the desired impulse).
+        t = self.direction_flight_time
+        desired = (target - ball) / t
+        desired[:, 2] += self.ball_radius / t + .5 * 9.81 * t
+        cosine = torch.nn.functional.cosine_similarity(velocity, desired, dim=-1)
+        angle = torch.rad2deg(torch.acos(torch.nan_to_num(cosine).clamp(-1, 1)))
+        fraction = ((angle - 20.) / 25.).clamp(0, 1)
+        return 1. - (1. - self.scales['forward_direction_floor']) * fraction
+
     def step(self, ball, velocity, contact_now, bounce_now, bounce_pos, target, estimate_valid,
              contact_quality=None, orientation_reward=None, orientation_preparation_reward=None,
              contact_eligibility=None):
@@ -200,6 +222,8 @@ class ReturnCurriculum:
                                     torch.exp(-self.scales['target'] * target_error_sq), 0.)
         self.previous_ball.copy_(ball)
         forward_reward = (vy / self.forward_speed).clamp(0, 1)
+        if self.forward_direction_enabled and self.scales['forward_direction_floor'] < 1:
+            forward_reward = forward_reward * self._forward_multiplier(ball, velocity, target)
         if self.forward_reward_mode == 'signed_linear':
             forward_reward = forward_reward - self.backward_penalty_scale * (
                 -vy / self.forward_speed).clamp(0, 1)

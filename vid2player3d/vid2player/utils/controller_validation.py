@@ -105,6 +105,9 @@ def prepare_validation(args, cfg, cfg_train):
     if cfg['name'] not in ('MVAEControllerVis', 'PhysicsMVAEController') or cfg['env']['vid2player'].get('dual_mode'):
         raise ValueError('--validation supports single-player PhysicsMVAEController configs.')
     task = cfg['env']['vid2player']
+    if task.get('return_curriculum', {}).get('forward_direction_enabled'):
+        from vid2player.utils.controller_evaluation import resolve_evaluation_rewards
+        resolve_evaluation_rewards(args.eval_checkpoint, cfg, cfg_train)
     source = str(Path(task['ball_traj_file']).resolve())
     rows, balls = select_validation_balls(
         source, args.validation_shots_per_preset, getattr(args, 'validation_random_shots', 100),

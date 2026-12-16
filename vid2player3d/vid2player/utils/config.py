@@ -78,7 +78,8 @@ def load_cfg(args):
         cfg['env']['vid2player'].setdefault('legacy_eval_residual_gating', False)
 
     # Evaluation uses one actor, but curriculum frames use the training batch size.
-    if getattr(args, 'eval_controller', False):
+    if getattr(args, 'eval_controller', False) or (getattr(args, 'validation', False) and
+            cfg['env'].get('vid2player', {}).get('return_curriculum', {}).get('forward_direction_enabled')):
         cfg['env']['training_num_envs'] = cfg['env']['numEnvs']
 
     # override number of environments if passed on the command line
